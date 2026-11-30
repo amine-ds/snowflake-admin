@@ -147,29 +147,49 @@ le run, et seulement l'état du **dernier** déploiement réussi sur cette
 branche (si la même branche de ticket sert ensuite à une autre PR vers un
 autre environnement, ce nouveau déploiement réécrit par-dessus).
 
-### Gestion des dépendances entre scripts
+### Gestion des dépendances entre scripts (`scripts/ordering.py`)
 
 Quand une PR modifie plusieurs fichiers `.sql` qui dépendent les uns des
-autres, l'ordre d'exécution compte. Le déploiement applique deux règles,
-dans cet ordre :
+autres, l'ordre d'exécution compte. L'ordre est **détecté automatiquement**,
+uniquement entre les fichiers de la PR (un objet utilisé par un script mais
+absent de la PR existe déjà dans l'environnement cible : pas d'ordre à
+gérer avec lui — sauf s'il dépend d'un autre ticket pas encore livré, auquel
+cas le déploiement échoue avec « object does not exist », ce qui est le bon
+comportement : ça révèle un prérequis manquant au lieu de le cacher) :
 
-1. **Zone** : `sql/brz/...`, `sql/slv/...`, `sql/gld/...` sont toujours
-   déployées dans cet ordre (bronze → silver → gold), quel que soit
-   l'ordre renvoyé par `git diff`.
-2. **Au sein d'une même zone** (ou pour tout cas particulier), déclarer la
-   dépendance **dans l'en-tête du script qui en a besoin** :
+1. **Objet créé par chaque fichier** : on repère la clause
+   `CREATE ... IDENTIFIER(:variable)`, puis on résout la valeur littérale de
+   cette variable en remontant les concaténations (`||`) du `DECLARE`
+   jusqu'à un littéral. Si ce littéral contient des points
+   (`base.schéma.objet`), seul le dernier segment est gardé ; un préfixe
+   d'environnement connu (`DEV_`/`QUA_`/`PRD_`/`NP_`) est retiré, pour
+   comparer les noms indépendamment de l'environnement et de l'ancienne
+   convention de nommage.
+2. **Détection des dépendances** : pour chaque paire de fichiers (A, B) de
+   la PR, si le nom d'objet de A apparaît comme **mot entier** dans le texte
+   de B (hors commentaires), alors A est déployé avant B. Une recherche de
+   mot fonctionne aussi bien sur un `FROM` direct, un `IDENTIFIER(:var)` ou
+   une jointure dans une CTE, sans avoir à comprendre le SQL en détail ; un
+   faux positif (contrainte en trop) est sans gravité, contrairement à une
+   dépendance manquante.
+3. **Tri topologique** du graphe obtenu, en départageant les égalités par
+   zone (`brz` < `slv` < `gld`), puis par type d'objet, puis par ordre
+   alphabétique du chemin — déterministe, donc reproductible d'un
+   environnement à l'autre. Une dépendance circulaire fait échouer le job
+   avec le détail des fichiers en cause, **avant tout déploiement**.
+4. **Dérogation manuelle**, pour les cas que la détection automatique ne
+   peut pas voir (SQL dynamique, nom construit morceau par morceau) : un
+   commentaire dans le script qui a besoin de la dépendance —
    ```sql
-   --DEPLOY_AFTER: sql/slv/autre_script.sql
+   -- depends-on: NOM_OBJET
    ```
-   (plusieurs chemins possibles, séparés par des virgules). Le déploiement
-   fait un tri topologique : le(s) fichier(s) listé(s) sont déployés avant
-   celui qui les déclare, et une dépendance circulaire fait échouer le job
-   avec une erreur explicite. Le lint vérifie que le chemin référencé
-   existe bien dans le repo `snowflake-git`.
+   (plusieurs noms possibles, séparés par des virgules ; c'est une
+   exception, pas une obligation systématique).
 
-   Une dépendance vers un objet déployé lors d'une PR **précédente** (donc
-   déjà en base) n'a pas besoin d'être déclarée : ce fichier n'apparaît pas
-   dans la liste des fichiers modifiés de la PR courante.
+L'ordre calculé et la raison de chaque dépendance détectée sont affichés
+dans le résumé du job **lint** (donc visibles **avant** toute validation
+manuelle, y compris sur l'Environment `prod`) — pas seulement dans le job
+de déploiement.
 
 ## 6. Ce qui reste à décider avec l'équipe
 

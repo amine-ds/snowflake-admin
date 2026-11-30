@@ -13,13 +13,18 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - pas de mot de passe ou de clé en clair dans le script
   - fichier rangé sous sql/<brz|slv|gld>/... (ordonnancement des
     dépendances entre scripts lors du déploiement, voir README section 5)
-  - si le script déclare --DEPLOY_AFTER: <chemin>, ce chemin doit exister
 
 Un script est lui-même déployé par la pipeline sur QUA ou PRD uniquement
 (jamais DEV, promu manuellement par le développeur) — voir
 deploy_snowflake.py — mais DEV reste un préfixe reconnu ici, car un script
 venant de la branche dev porte encore souvent cette valeur au moment où il
 est lu par le lint.
+
+En plus du lint par fichier, ce script calcule et affiche (dans le résumé
+de la PR, AVANT toute validation manuelle) l'ordre de déploiement détecté
+automatiquement entre les fichiers de la PR, ainsi que la raison de chaque
+dépendance — voir ordering.py. Une dépendance circulaire est traitée comme
+une violation bloquante.
 
 Usage: python lint_sql.py fichier1.sql fichier2.sql ...
 Exit code != 0 si au moins un fichier contient une violation bloquante.
@@ -30,6 +35,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from ordering import compute_deployment_order
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -184,30 +191,6 @@ def check_secrets(raw: str, path: str) -> list[Violation]:
     return violations
 
 
-DEPLOY_AFTER_PATTERN = re.compile(r"--\s*DEPLOY_AFTER\s*:\s*(.+)", re.IGNORECASE)
-
-
-def check_deploy_after(raw: str, path: str) -> list[Violation]:
-    violations = []
-    for i, line in enumerate(raw.splitlines(), start=1):
-        m = DEPLOY_AFTER_PATTERN.search(line)
-        if not m:
-            continue
-        for dep in [d.strip() for d in m.group(1).split(",") if d.strip()]:
-            if dep == path:
-                violations.append(
-                    Violation(path, i, "no-self-dependency", "Un script ne peut pas déclarer DEPLOY_AFTER sur lui-même.")
-                )
-            elif not Path(dep).is_file():
-                violations.append(
-                    Violation(
-                        path, i, "deploy-after-target-missing",
-                        f"DEPLOY_AFTER référence '{dep}', introuvable dans le repo (chemin incorrect ?).",
-                    )
-                )
-    return violations
-
-
 def check_zone_folder(path: str) -> list[Violation]:
     parts = Path(path).parts
     violations = []
@@ -237,7 +220,6 @@ def lint_file(path: str) -> list[Violation]:
     violations += check_header_comment(raw, path)
     violations += check_secrets(raw, path)
     violations += check_zone_folder(path)
-    violations += check_deploy_after(raw, path)
 
     if violations:
         log(f"❌ {path} : {len(violations)} violation(s)")
@@ -258,11 +240,40 @@ def main(argv: list[str]) -> int:
     for file_path in files:
         all_violations += lint_file(file_path)
 
+    order_section = ""
+    try:
+        result = compute_deployment_order(files)
+        log("Ordre de déploiement détecté :")
+        for f in result.order:
+            log(f"  - {f}")
+        if result.reasons:
+            log("Dépendances détectées :")
+            for r in result.reasons:
+                log(f"  - {r}")
+        order_rows = "\n".join(f"{i+1}. `{f}`" for i, f in enumerate(result.order))
+        reason_rows = "\n".join(f"- {r}" for r in result.reasons) or "*(aucune dépendance détectée entre ces fichiers)*"
+        order_section = (
+            "\n### Ordre de déploiement détecté\n\n"
+            f"{order_rows}\n\n"
+            "**Dépendances détectées :**\n\n"
+            f"{reason_rows}\n"
+        )
+    except ValueError as exc:
+        log(f"❌ Ordonnancement impossible : {exc}")
+        print(f"::error title=Ordonnancement des dépendances::{exc}")
+        all_violations.append(Violation(files[0], 1, "circular-dependency", str(exc)))
+        order_section = f"\n### Ordre de déploiement détecté\n\n❌ {exc}\n"
+    except OSError as exc:
+        # Un fichier illisible est déjà remonté comme violation par
+        # lint_file ; on n'essaie simplement pas de calculer l'ordre.
+        log(f"⚠️ Ordonnancement non calculé (fichier illisible) : {exc}")
+
     if not all_violations:
         log(f"✅ Lint OK sur {len(files)} fichier(s).")
         write_step_summary(
             f"### Lint SQL\n\n✅ {len(files)} fichier(s) analysé(s), aucune violation.\n\n"
             + "\n".join(f"- `{f}`" for f in files) + "\n"
+            + order_section
         )
         return 0
 
@@ -280,6 +291,7 @@ def main(argv: list[str]) -> int:
         "| Fichier | Ligne | Règle | Cause |\n"
         "|---|---|---|---|\n"
         f"{summary_rows}\n"
+        f"{order_section}"
     )
 
     blocking = [v for v in all_violations if v.blocking]

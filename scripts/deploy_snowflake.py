@@ -28,23 +28,13 @@ Variables d'environnement attendues :
   SNOWFLAKE_PRIVATE_KEY_PASSPHRASE (optionnel), SNOWFLAKE_ROLE,
   SNOWFLAKE_WAREHOUSE, TARGET_ENV (QUA ou PRD)
 
-Ordre de déploiement (gestion des dépendances entre scripts) :
-  1. Les fichiers sont d'abord regroupés par zone (dossier sql/<zone>/...)
-     et déployés zone par zone dans l'ordre LAYER_ORDER ci-dessous
-     (bronze avant silver avant gold), car une dépendance entre zones va
-     presque toujours dans ce sens.
-  2. Au sein d'une même zone, tri alphabétique par défaut.
-  3. Si un script dépend d'un autre script modifié dans la MÊME PR (cas
-     plus rare, ex. deux scripts de la même zone), le déclarer dans son
-     propre en-tête avec un commentaire :
-         --DEPLOY_AFTER: sql/slv/autre_script.sql
-     (plusieurs chemins possibles, séparés par des virgules). Ce choix -
-     une déclaration dans le fichier qui en a besoin, plutôt qu'un fichier
-     manifeste partagé à la racine du repo - évite les conflits Git entre
-     PR concurrentes qui auraient sinon dû modifier le même fichier.
-     Une dépendance vers un script déjà déployé par une PR précédente
-     n'a pas besoin d'être déclarée : elle n'apparaît pas dans la liste
-     des fichiers modifiés de la PR courante, donc n'affecte pas le tri.
+Ordre de déploiement : calculé par détection automatique des dépendances
+entre les fichiers de la PR (nom d'objet créé par l'un détecté comme
+référencé par l'autre), avec dérogation manuelle possible via un
+commentaire `-- depends-on: NOM_OBJET` — voir ordering.py pour le détail
+de l'algorithme. Le lint affiche déjà cet ordre (et sa justification) dans
+le résumé de la PR avant toute validation manuelle ; ce script refait le
+même calcul pour l'utiliser réellement à l'exécution.
 
 Usage: python deploy_snowflake.py fichier1.sql fichier2.sql ...
 """
@@ -56,11 +46,12 @@ import time
 sys.stdout.reconfigure(encoding="utf-8")
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 import snowflake.connector
+
+from ordering import compute_deployment_order
 
 # Environnements sur lesquels ce script est autorisé à déployer. DEV n'y
 # figure pas : la promotion vers dev ne passe pas par la pipeline.
@@ -110,63 +101,6 @@ def describe_snowflake_error(exc: Exception) -> str:
     if sfqid:
         parts.append(f"query_id={sfqid} (cf. Snowflake > Query History)")
     return " | ".join(parts)
-
-# Ordre de déploiement des zones, de la source vers les couches dérivées.
-LAYER_ORDER = ["brz", "slv", "gld"]
-
-DEPLOY_AFTER_PATTERN = re.compile(r"--\s*DEPLOY_AFTER\s*:\s*(.+)", re.IGNORECASE)
-
-
-def zone_of(path: str) -> str | None:
-    """Extrait le nom de zone depuis sql/<zone>/... (insensible à la casse)."""
-    parts = Path(path).parts
-    if len(parts) >= 2 and parts[0].lower() == "sql":
-        return parts[1].lower()
-    return None
-
-
-def base_sort_key(path: str) -> tuple[int, str]:
-    zone = zone_of(path)
-    rank = LAYER_ORDER.index(zone) if zone in LAYER_ORDER else len(LAYER_ORDER)
-    return (rank, path)
-
-
-def read_deploy_after(file_path: str) -> list[str]:
-    """Lit les dépendances --DEPLOY_AFTER: déclarées dans l'en-tête du fichier."""
-    text = Path(file_path).read_text(encoding="utf-8")
-    deps: list[str] = []
-    for match in DEPLOY_AFTER_PATTERN.finditer(text):
-        deps += [p.strip() for p in match.group(1).split(",") if p.strip()]
-    return deps
-
-
-def sort_deployment_order(files: list[str]) -> list[str]:
-    """Tri topologique : respecte les dépendances --DEPLOY_AFTER: déclarées
-    dans chaque fichier, puis départage par zone (brz < slv < gld) et ordre
-    alphabétique. Une dépendance pointant vers un fichier absent de `files`
-    est ignorée (le script dépendant est déjà déployé, hors de cette PR)."""
-    files_set = set(files)
-    deps: dict[str, set[str]] = {
-        f: {d for d in read_deploy_after(f) if d in files_set and d != f}
-        for f in files
-    }
-
-    ordered: list[str] = []
-    remaining = set(files)
-    while remaining:
-        ready = sorted(
-            (f for f in remaining if deps[f] <= set(ordered)),
-            key=base_sort_key,
-        )
-        if not ready:
-            cycle = ", ".join(sorted(remaining))
-            raise ValueError(f"Dépendance DEPLOY_AFTER circulaire ou invalide entre : {cycle}")
-        picked = ready[0]
-        ordered.append(picked)
-        remaining.discard(picked)
-
-    return ordered
-
 
 def load_private_key(pem: str, passphrase: str | None) -> bytes:
     key = serialization.load_pem_private_key(
@@ -265,16 +199,19 @@ def main(argv: list[str]) -> int:
     log(f"Déploiement demandé sur {target_env} pour {len(files)} fichier(s) : {', '.join(files)}")
 
     try:
-        files = sort_deployment_order(files)
+        result = compute_deployment_order(files)
     except ValueError as exc:
         log(f"❌ Ordonnancement impossible : {exc}")
         print(f"::error title=Ordonnancement des dépendances::{exc}")
         write_step_summary(f"### Déploiement {target_env}\n\n❌ Ordonnancement impossible : {exc}\n")
         return 1
 
+    files = result.order
     log("Ordre de déploiement retenu :")
     for f in files:
         log(f"  - {f}")
+    for r in result.reasons:
+        log(f"  (raison : {r})")
 
     results: list[tuple[str, bool, str]] = []  # (fichier, succès, détail)
     try:
