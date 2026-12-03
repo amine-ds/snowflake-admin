@@ -258,10 +258,10 @@ comportement : ça révèle un prérequis manquant au lieu de le cacher) :
    faux positif (contrainte en trop) est sans gravité, contrairement à une
    dépendance manquante.
 3. **Tri topologique** du graphe obtenu, en départageant les égalités par
-   zone (`brz` < `slv` < `gld`), puis par type d'objet, puis par ordre
-   alphabétique du chemin — déterministe, donc reproductible d'un
-   environnement à l'autre. Une dépendance circulaire fait échouer le job
-   avec le détail des fichiers en cause, **avant tout déploiement**.
+   zone, puis par type d'objet, puis par ordre alphabétique du chemin —
+   déterministe, donc reproductible d'un environnement à l'autre. Une
+   dépendance circulaire fait échouer le job avec le détail des fichiers
+   en cause, **avant tout déploiement**.
 4. **Dérogation manuelle**, pour les cas que la détection automatique ne
    peut pas voir (SQL dynamique, nom construit morceau par morceau) : un
    commentaire dans le script qui a besoin de la dépendance —
@@ -275,6 +275,37 @@ L'ordre calculé et la raison de chaque dépendance détectée sont affichés
 dans le résumé du job **lint** (donc visibles **avant** toute validation
 manuelle, y compris sur l'Environment `prod`) — pas seulement dans le job
 de déploiement.
+
+### Convention de zones/dossiers par dépôt appelant (`pipeline-zones.json`)
+
+Ce dépôt sert plusieurs dépôts SQL, qui n'organisent pas forcément leurs
+fichiers de la même façon. Par défaut, la convention attendue est
+`sql/<zone>/fichier.sql` avec les zones `brz`/`slv`/`gld`. Un dépôt appelant
+qui utilise une autre organisation (noms de zone différents, zone en racine
+plutôt que sous `sql/`, dossiers supplémentaires par type d'objet...) peut
+la déclarer dans un fichier `pipeline-zones.json` à sa propre racine :
+
+```json
+{
+  "BROZ": 0,
+  "BROZ_RESTRICTED": 0,
+  "SILV": 1,
+  "Gold": 2
+}
+```
+
+Chaque clé est un nom de dossier de zone (insensible à la casse), chaque
+valeur son rang de déploiement (plus petit = déployé plus tôt). Deux zones
+avec le **même rang** (ici `BROZ` et `BROZ_RESTRICTED`) sont déployées
+indifféremment l'une avant l'autre. La zone d'un fichier est détectée en
+cherchant, à n'importe quelle profondeur de son chemin, un segment qui
+correspond à une des clés — donc `SILV/Dynamic_Tables/fichier.sql`
+fonctionne aussi bien que `sql/slv/fichier.sql`, sans configuration
+supplémentaire pour le dossier de type d'objet (`Dynamic_Tables`,
+`Tables`...), qui est ignoré par le calcul.
+
+Sans ce fichier, la convention par défaut (`brz`/`slv`/`gld` sous `sql/`)
+s'applique — les dépôts déjà en place n'ont rien à changer.
 
 ## 6. Ce qui reste à décider avec l'équipe
 

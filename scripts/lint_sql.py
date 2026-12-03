@@ -11,8 +11,10 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
-  - fichier rangé sous sql/<brz|slv|gld>/... (ordonnancement des
-    dépendances entre scripts lors du déploiement, voir README section 5)
+  - fichier rangé dans un dossier de zone reconnu (ordonnancement des
+    dépendances entre scripts lors du déploiement, voir README section 5) —
+    la convention de zones (noms, dossiers) se configure par dépôt via
+    pipeline-zones.json, voir ordering.py ; par défaut sql/<brz|slv|gld>/
 
 Un script est lui-même déployé par la pipeline sur QUA ou PRD uniquement
 (jamais DEV, promu manuellement par le développeur) — voir
@@ -36,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ordering import compute_deployment_order
+from ordering import compute_deployment_order, load_zone_ranks, zone_of
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -66,8 +68,6 @@ def write_step_summary(markdown: str) -> None:
         return
     with open(summary_path, "a", encoding="utf-8") as fh:
         fh.write(markdown)
-
-VALID_ZONES = {"brz", "slv", "gld"}
 
 # Codes d'environnement valides pour vEnv / la base (une seule base par
 # environnement : voir check_hardcoded_db). Indépendant de la convention de
@@ -192,13 +192,14 @@ def check_secrets(raw: str, path: str) -> list[Violation]:
 
 
 def check_zone_folder(path: str) -> list[Violation]:
-    parts = Path(path).parts
     violations = []
-    if len(parts) < 3 or parts[0].lower() != "sql" or parts[1].lower() not in VALID_ZONES:
+    zones = load_zone_ranks()
+    if zone_of(path, zones) is None:
+        names = ", ".join(sorted(zones.keys()))
         violations.append(
             Violation(
                 path, 1, "require-zone-folder",
-                "Le script doit être rangé sous sql/brz/, sql/slv/ ou sql/gld/ "
+                f"Le script doit être rangé dans un dossier de zone reconnu ({names}) "
                 "pour que le déploiement respecte l'ordre des dépendances entre zones.",
             )
         )
