@@ -183,19 +183,23 @@ Bloque la PR si un fichier `.sql` modifié contient :
 - pas d'en-tête de commentaire (Auteur / Date / Description)
 - un mot de passe ou une clé privée écrits en clair dans le script
 
-`DEV` est un préfixe reconnu par le lint (un script venant de la branche
-`dev` porte souvent encore cette valeur), mais le déploiement ne cible
-jamais DEV lui-même : voir section 5.
+`DEV` reste accepté par le lint pour des tests manuels locaux (un script non
+encore commité, en cours de développement, peut temporairement porter cette
+valeur), mais un fichier **committé** doit toujours porter `'PRD'` — voir
+section 5 — et le déploiement ne cible jamais DEV lui-même.
 
 ## 5. Fonctionnement du déploiement (`scripts/deploy_snowflake.py`)
 
-Les scripts contiennent toujours une ligne `vEnv varchar := 'DEV'` : c'est
-la seule valeur versionnée dans le dépôt, le lint bloque toute autre valeur
-commitée (`no-promoted-venv-in-file`). **Le script de déploiement remplace
-cette valeur en mémoire**, uniquement pour la requête envoyée à Snowflake,
-en fonction du job qui l'exécute (`QUA` pour le job qual, `PRD` pour le job
-prod) — **le fichier dans le dépôt, lui, ne change jamais** : il garde
-toujours `vEnv='DEV'`, quelle que soit la branche où on le regarde.
+Les scripts contiennent toujours une ligne `vEnv varchar := 'PRD'` : c'est
+la seule valeur versionnée dans le dépôt (même convention que pour le
+warehouse ci-dessous — le fichier contient toujours la valeur de PROD), le
+lint bloque toute autre valeur commitée (`no-non-prod-venv-in-file`). **Le
+script de déploiement remplace cette valeur en mémoire**, uniquement pour
+la requête envoyée à Snowflake, en fonction du job qui l'exécute (`QUA`
+pour le job qual — remplacement effectif par `'QUA'` ; `PRD` pour le job
+prod — la valeur du fichier est déjà la bonne, le remplacement est un
+no-op) — **le fichier dans le dépôt, lui, ne change jamais** : il garde
+toujours `vEnv='PRD'`, quelle que soit la branche où on le regarde.
 
 **Même principe pour les warehouses, avec une convention différente.** Les
 tables dynamiques et les tasks référencent leur warehouse en dur
