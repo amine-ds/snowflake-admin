@@ -2,11 +2,10 @@
 
 Ce dépôt héberge uniquement la **logique** de lint et de déploiement,
 mutualisée entre dépôts clients : `scripts/lint_sql.py`,
-`scripts/deploy_snowflake.py`, `scripts/rewrite_deployed_state.py`,
-`scripts/ordering.py`. Il n'y a ici **ni workflow, ni Environment, ni
-secret Snowflake**. Le workflow GitHub Actions complet, les Environments
-`qua`/`prd` et leurs secrets vivent dans le dépôt qui porte le code SQL à
-déployer, par exemple
+`scripts/deploy_snowflake.py`, `scripts/ordering.py`. Il n'y a ici **ni
+workflow, ni Environment, ni secret Snowflake**. Le workflow GitHub
+Actions complet, les Environments `qua`/`prd` et leurs secrets vivent dans
+le dépôt qui porte le code SQL à déployer, par exemple
 **[amine-ds/snowflake-git](https://github.com/amine-ds/snowflake-git)**.
 
 ## 1. Pourquoi deux dépôts, et comment ils communiquent
@@ -190,46 +189,35 @@ jamais DEV lui-même : voir section 5.
 
 ## 5. Fonctionnement du déploiement (`scripts/deploy_snowflake.py`)
 
-Les scripts contiennent une ligne `vEnv varchar := 'DEV'` (ou `'QUA'`,
-`'PRD'`) que le développeur modifie parfois à la main. Pour éviter une
-erreur humaine, **le script de déploiement réécrit automatiquement cette
-valeur** en fonction du job qui l'exécute (`QUA` pour le job qual, `PRD`
-pour le job prod), quelle que soit la valeur présente dans le fichier —
-DEV compris.
+Les scripts contiennent toujours une ligne `vEnv varchar := 'DEV'` : c'est
+la seule valeur versionnée dans le dépôt, le lint bloque toute autre valeur
+commitée (`no-promoted-venv-in-file`). **Le script de déploiement remplace
+cette valeur en mémoire**, uniquement pour la requête envoyée à Snowflake,
+en fonction du job qui l'exécute (`QUA` pour le job qual, `PRD` pour le job
+prod) — **le fichier dans le dépôt, lui, ne change jamais** : il garde
+toujours `vEnv='DEV'`, quelle que soit la branche où on le regarde.
 
 **Même principe pour les warehouses, avec une convention différente.** Les
 tables dynamiques et les tasks référencent leur warehouse en dur
 (`WAREHOUSE = ...`) : cette clause n'accepte pas une variable de session en
-DDL, donc le nom reste toujours écrit en clair. Convention : un warehouse
-non-prod est préfixé `NP_` (ex. `NP_COMPUTE_WH`, partagé par DEV et QUA), le
-même warehouse en prod n'a **pas** de préfixe (`COMPUTE_WH`). Le
-déploiement ajoute ou retire ce préfixe `NP_` selon la cible — `QUA` ⇒
-toujours `NP_<nom>`, `PRD` ⇒ toujours `<nom>` sans préfixe — quel que soit
-l'état laissé dans le fichier par le développeur (le lint ne contraint
-donc rien sur le nom du warehouse : n'importe quel nom, préfixé ou non, est
-accepté, puisque le déploiement sait gérer les deux cas).
+DDL, donc le nom reste toujours écrit en clair — mais **toujours le nom de
+PROD, sans préfixe** (ex. `COMPUTE_WH`), seule valeur versionnée (lint
+`no-non-prod-warehouse-in-file`). Au déploiement, le script ajoute **en
+mémoire uniquement** le préfixe non-prod `NP_` (ex. `NP_COMPUTE_WH`,
+partagé par DEV et QUA) si la cible est `QUA`, et laisse le nom tel quel
+si la cible est `PRD`.
+
+Aucun des deux champs n'est jamais réécrit sur disque : un fichier donné a
+donc toujours le même contenu, quelle que soit la branche où on le
+regarde — pas de divergence possible entre branches à cause d'un
+déploiement passé (ce n'était pas toujours le cas : une version antérieure
+de cette pipeline réécrivait ces deux champs sur la branche de la PR après
+chaque déploiement réussi, ce qui faisait paraître modifiés, dans les PR
+suivantes, des fichiers que le ticket ne touchait pourtant pas réellement).
 
 Chaque fichier `.sql` modifié par la PR est envoyé à Snowflake en une seule
 requête (`cur.execute`), car les scripts sont des blocs anonymes
 `DECLARE ... BEGIN ... END;` qui doivent être exécutés d'un bloc.
-
-### Le fichier reflète ce qui a été déployé (`scripts/rewrite_deployed_state.py`)
-
-Cette réécriture de `vEnv`/warehouse se fait **en mémoire**, uniquement
-pour la requête envoyée à Snowflake — le fichier dans le dépôt, lui, ne
-change jamais tout seul (il garde ce que le développeur a écrit, par
-exemple `vEnv='DEV'`, même après un déploiement prod réussi).
-
-Pour éviter la confusion ("pourquoi le fichier affiche encore `NP_` après
-un déploiement prod ?"), le workflow appelant (`snowflake-git`) exécute, en
-plus, `rewrite_deployed_state.py` juste après un déploiement réussi : ce
-script applique la même réécriture (`vEnv`, warehouse) directement sur le
-fichier sur disque, sans se connecter à Snowflake, puis le workflow
-committe et pousse ce changement sur la branche de la PR. Le fichier finit
-donc par afficher la valeur réellement déployée — mais seulement **après**
-le run, et seulement l'état du **dernier** déploiement réussi sur cette
-branche (si la même branche de ticket sert ensuite à une autre PR vers un
-autre environnement, ce nouveau déploiement réécrit par-dessus).
 
 ### Gestion des dépendances entre scripts (`scripts/ordering.py`)
 

@@ -11,6 +11,9 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
+  - vEnv doit toujours être déclaré avec la valeur 'DEV' dans le fichier :
+    c'est la seule valeur versionnée, quelle que soit la branche ; QUA/PRD
+    ne sont substitués qu'en mémoire au déploiement (voir deploy_snowflake.py)
   - un warehouse (WAREHOUSE = ...) ne doit jamais être préfixé NP_ dans le
     fichier : le dépôt ne contient que le nom de warehouse de PROD, le
     préfixe NP_ n'est ajouté qu'en mémoire au déploiement QUA (voir
@@ -22,9 +25,9 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
 
 Un script est lui-même déployé par la pipeline sur QUA ou PRD uniquement
 (jamais DEV, promu manuellement par le développeur) — voir
-deploy_snowflake.py — mais DEV reste un préfixe reconnu ici, car un script
-venant de la branche dev porte encore souvent cette valeur au moment où il
-est lu par le lint.
+deploy_snowflake.py. Ni vEnv ni le warehouse ne sont jamais réécrits sur
+disque par le déploiement : le fichier a donc toujours le même contenu,
+quelle que soit la branche où on le regarde.
 
 En plus du lint par fichier, ce script calcule et affiche (dans le résumé
 de la PR, AVANT toute validation manuelle) l'ordre de déploiement détecté
@@ -125,6 +128,30 @@ def check_env_variable(sql_no_comments: str, path: str) -> list[Violation]:
 
 VENV_DECLARATION_PATTERN = re.compile(r"vEnv\s+varchar\s*:=", re.IGNORECASE)
 
+VENV_LITERAL_PATTERN = re.compile(r"vEnv\s+varchar\s*:=\s*'([^']*)'", re.IGNORECASE)
+
+
+def check_venv_not_promoted(sql_no_comments: str, path: str) -> list[Violation]:
+    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'DEV'` :
+    c'est la seule valeur stockée dans le dépôt, quelle que soit la branche.
+    `QUA`/`PRD` ne sont remplacés qu'en mémoire par deploy_snowflake.py
+    (force_target_env), jamais écrits sur disque — sinon une branche de
+    ticket créée depuis PRD diverge de QUAL sur ce champ, pour un fichier
+    qu'elle ne touche pourtant pas réellement."""
+    violations = []
+    for i, line in enumerate(sql_no_comments.splitlines(), start=1):
+        m = VENV_LITERAL_PATTERN.search(line)
+        if m and m.group(1).upper() != "DEV":
+            violations.append(
+                Violation(
+                    path, i, "no-promoted-venv-in-file",
+                    f"vEnv déclaré avec la valeur '{m.group(1)}' : le fichier doit toujours "
+                    "déclarer vEnv varchar := 'DEV', la valeur réelle (QUA/PRD) n'est "
+                    "substituée qu'au déploiement, jamais écrite sur disque.",
+                )
+            )
+    return violations
+
 STRING_LITERAL_PATTERN = re.compile(r"'[^']*'")
 
 
@@ -139,9 +166,9 @@ def check_hardcoded_db(sql_no_comments: str, path: str) -> list[Violation]:
     """Détecte un nom de base en dur : DEV/QUA/PRD utilisé tel quel comme
     identifiant (une seule base par environnement ; BRZ/SLV/GLD sont des
     schémas à l'intérieur, pas des bases séparées), sauf :
-      - sur la ligne de déclaration de vEnv elle-même (la valeur initiale
-        'DEV'/'QUA'/'PRD' y est un littéral de départ, pas un hardcode à
-        corriger : le déploiement la réécrit de toute façon) ;
+      - sur la ligne de déclaration de vEnv elle-même (toujours 'DEV' dans
+        un fichier versionné — voir check_venv_not_promoted — ce n'est pas
+        un hardcode à corriger) ;
       - dans une chaîne de caractères '...' (texte libre, ex. un COMMENT),
         qui n'est pas un identifiant ;
       - dans une clause WAREHOUSE = ... (gérée séparément, voir
@@ -205,7 +232,8 @@ def check_warehouse_not_prefixed(sql_no_comments: str, path: str) -> list[Violat
     Snowflake lors d'un déploiement QUA (voir
     deploy_snowflake.force_target_warehouse_env) ; il ne doit jamais être
     écrit dans un fichier (sinon une branche de ticket créée depuis PRD
-    diverge de QUAL sur ce champ — voir normalize_collateral_files.py)."""
+    diverge de QUAL sur ce champ, pour un fichier qu'elle ne touche
+    pourtant pas réellement)."""
     violations = []
     for i, line in enumerate(sql_no_comments.splitlines(), start=1):
         for m in WAREHOUSE_PATTERN.finditer(line):
@@ -252,6 +280,7 @@ def lint_file(path: str) -> list[Violation]:
     violations += check_hardcoded_db(clean, path)
     violations += check_header_comment(raw, path)
     violations += check_secrets(raw, path)
+    violations += check_venv_not_promoted(clean, path)
     violations += check_warehouse_not_prefixed(clean, path)
     violations += check_zone_folder(path)
 
