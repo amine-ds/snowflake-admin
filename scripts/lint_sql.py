@@ -11,9 +11,10 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
-  - vEnv doit toujours être déclaré avec la valeur 'DEV' dans le fichier :
-    c'est la seule valeur versionnée, quelle que soit la branche ; QUA/PRD
-    ne sont substitués qu'en mémoire au déploiement (voir deploy_snowflake.py)
+  - vEnv doit toujours être déclaré avec la valeur 'PRD' dans le fichier :
+    c'est la seule valeur versionnée, quelle que soit la branche (le fichier
+    contient toujours ce qui est réellement déployé en prod) ; seul QUA est
+    substitué en mémoire au déploiement qual (voir deploy_snowflake.py)
   - un warehouse (WAREHOUSE = ...) ne doit jamais être préfixé NP_ dans le
     fichier : le dépôt ne contient que le nom de warehouse de PROD, le
     préfixe NP_ n'est ajouté qu'en mémoire au déploiement QUA (voir
@@ -132,22 +133,24 @@ VENV_LITERAL_PATTERN = re.compile(r"vEnv\s+varchar\s*:=\s*'([^']*)'", re.IGNOREC
 
 
 def check_venv_not_promoted(sql_no_comments: str, path: str) -> list[Violation]:
-    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'DEV'` :
-    c'est la seule valeur stockée dans le dépôt, quelle que soit la branche.
-    `QUA`/`PRD` ne sont remplacés qu'en mémoire par deploy_snowflake.py
-    (force_target_env), jamais écrits sur disque — sinon une branche de
-    ticket créée depuis PRD diverge de QUAL sur ce champ, pour un fichier
-    qu'elle ne touche pourtant pas réellement."""
+    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'PRD'` :
+    c'est la seule valeur stockée dans le dépôt, quelle que soit la branche
+    (même convention que pour le warehouse — voir check_warehouse_not_prefixed
+    : le fichier contient toujours la valeur de PROD). `QUA` est substitué en
+    mémoire par deploy_snowflake.py (force_target_env) pour le déploiement
+    qual ; pour PRD, la valeur du fichier est déjà la bonne, rien à changer.
+    `DEV` reste accepté temporairement en local (tests manuels du
+    développeur avant de committer), mais jamais dans un fichier committé."""
     violations = []
     for i, line in enumerate(sql_no_comments.splitlines(), start=1):
         m = VENV_LITERAL_PATTERN.search(line)
-        if m and m.group(1).upper() != "DEV":
+        if m and m.group(1).upper() != "PRD":
             violations.append(
                 Violation(
-                    path, i, "no-promoted-venv-in-file",
+                    path, i, "no-non-prod-venv-in-file",
                     f"vEnv déclaré avec la valeur '{m.group(1)}' : le fichier doit toujours "
-                    "déclarer vEnv varchar := 'DEV', la valeur réelle (QUA/PRD) n'est "
-                    "substituée qu'au déploiement, jamais écrite sur disque.",
+                    "déclarer vEnv varchar := 'PRD', le déploiement qual remplace cette "
+                    "valeur en mémoire par 'QUA', jamais écrite sur disque.",
                 )
             )
     return violations
@@ -166,7 +169,7 @@ def check_hardcoded_db(sql_no_comments: str, path: str) -> list[Violation]:
     """Détecte un nom de base en dur : DEV/QUA/PRD utilisé tel quel comme
     identifiant (une seule base par environnement ; BRZ/SLV/GLD sont des
     schémas à l'intérieur, pas des bases séparées), sauf :
-      - sur la ligne de déclaration de vEnv elle-même (toujours 'DEV' dans
+      - sur la ligne de déclaration de vEnv elle-même (toujours 'PRD' dans
         un fichier versionné — voir check_venv_not_promoted — ce n'est pas
         un hardcode à corriger) ;
       - dans une chaîne de caractères '...' (texte libre, ex. un COMMENT),
