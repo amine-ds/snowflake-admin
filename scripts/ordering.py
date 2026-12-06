@@ -54,6 +54,16 @@ from pathlib import Path
 # pour comparer les noms indépendamment de l'environnement.
 ENV_NAME_PREFIXES = ("DEV_", "QUA_", "PRD_", "NP_")
 
+# Préfixe warehouse non-prod (voir deploy_snowflake.py:force_target_warehouse_env).
+NON_PROD_WAREHOUSE_PREFIX = "NP_"
+
+# Repèrent les deux champs que le déploiement réécrit automatiquement après
+# coup (vEnv, préfixe NP_ du warehouse — voir rewrite_deployed_state.py) :
+# utilisés par normalize_env_fields() pour neutraliser ces valeurs avant de
+# comparer deux versions d'un même fichier venant de branches différentes.
+VENV_LITERAL_PATTERN = re.compile(r"(vEnv\s+varchar\s*:=\s*)'[^']*'", re.IGNORECASE)
+WAREHOUSE_FIELD_PATTERN = re.compile(r"(\bWAREHOUSE\s*=\s*)([A-Za-z0-9_:]+)", re.IGNORECASE)
+
 # Convention par défaut (ex. Manitowoc : sql/brz/..., sql/slv/..., sql/gld/...),
 # utilisée si le dépôt appelant ne fournit pas de pipeline-zones.json.
 DEFAULT_ZONE_RANKS = {"brz": 0, "slv": 1, "gld": 2}
@@ -85,6 +95,29 @@ def strip_comments(sql: str) -> str:
     sql = COMMENT_PATTERN_BLOCK.sub("", sql)
     sql = COMMENT_PATTERN_LINE.sub("", sql)
     return sql
+
+
+def normalize_env_fields(sql: str) -> str:
+    """Neutralise les deux champs que le déploiement réécrit automatiquement
+    (valeur de vEnv, préfixe NP_ du warehouse), pour comparer deux versions
+    d'un même fichier sans que cette réécriture ne les fasse paraître
+    différentes. Sert à détecter les VRAIS changements d'une PR : une
+    branche de ticket créée depuis PRD hérite de l'état « post-prod » de
+    tous les fichiers déjà promus (pas seulement ceux qu'elle modifie), qui
+    diffère de l'état « post-qual » resté sur QUAL — sans cette
+    normalisation, ces fichiers non modifiés paraîtraient changés et
+    seraient redéployés par erreur en même temps que le vrai contenu de la
+    PR (voir list_changed_sql.py)."""
+    sql = VENV_LITERAL_PATTERN.sub(r"\1'__ENV__'", sql)
+
+    def repl(match: re.Match) -> str:
+        clause, name = match.group(1), match.group(2)
+        if name.startswith(":"):
+            return match.group(0)  # variable de session, rien à neutraliser
+        bare = name[len(NON_PROD_WAREHOUSE_PREFIX):] if name.upper().startswith(NON_PROD_WAREHOUSE_PREFIX) else name
+        return f"{clause}__WAREHOUSE_{bare.upper()}__"
+
+    return WAREHOUSE_FIELD_PATTERN.sub(repl, sql)
 
 
 def load_zone_ranks() -> dict[str, int]:
