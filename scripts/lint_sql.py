@@ -11,6 +11,10 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
+  - un warehouse (WAREHOUSE = ...) ne doit jamais être préfixé NP_ dans le
+    fichier : le dépôt ne contient que le nom de warehouse de PROD, le
+    préfixe NP_ n'est ajouté qu'en mémoire au déploiement QUA (voir
+    deploy_snowflake.py)
   - fichier rangé dans un dossier de zone reconnu (ordonnancement des
     dépendances entre scripts lors du déploiement, voir README section 5) —
     la convention de zones (noms, dossiers) se configure par dépôt via
@@ -191,6 +195,34 @@ def check_secrets(raw: str, path: str) -> list[Violation]:
     return violations
 
 
+NON_PROD_WAREHOUSE_PREFIX = "NP_"
+
+
+def check_warehouse_not_prefixed(sql_no_comments: str, path: str) -> list[Violation]:
+    """Un fichier versionné doit toujours contenir le nom de warehouse de
+    PROD (sans préfixe NP_) : c'est la seule valeur stockée dans le dépôt.
+    Le préfixe NP_ n'est ajouté qu'en mémoire, pour la requête envoyée à
+    Snowflake lors d'un déploiement QUA (voir
+    deploy_snowflake.force_target_warehouse_env) ; il ne doit jamais être
+    écrit dans un fichier (sinon une branche de ticket créée depuis PRD
+    diverge de QUAL sur ce champ — voir normalize_collateral_files.py)."""
+    violations = []
+    for i, line in enumerate(sql_no_comments.splitlines(), start=1):
+        for m in WAREHOUSE_PATTERN.finditer(line):
+            name = m.group(1)
+            if name.upper().startswith(NON_PROD_WAREHOUSE_PREFIX):
+                violations.append(
+                    Violation(
+                        path, i, "no-non-prod-warehouse-in-file",
+                        f"Warehouse '{name}' préfixé {NON_PROD_WAREHOUSE_PREFIX} committé en dur : "
+                        "le fichier doit toujours contenir le nom de warehouse de PROD "
+                        f"('{name[len(NON_PROD_WAREHOUSE_PREFIX):]}'), le préfixe est ajouté "
+                        "uniquement au déploiement, jamais sur disque.",
+                    )
+                )
+    return violations
+
+
 def check_zone_folder(path: str) -> list[Violation]:
     violations = []
     zones = load_zone_ranks()
@@ -220,6 +252,7 @@ def lint_file(path: str) -> list[Violation]:
     violations += check_hardcoded_db(clean, path)
     violations += check_header_comment(raw, path)
     violations += check_secrets(raw, path)
+    violations += check_warehouse_not_prefixed(clean, path)
     violations += check_zone_folder(path)
 
     if violations:
