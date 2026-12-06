@@ -1,51 +1,41 @@
-# snowflake-admin — pipelines CI/CD Snowflake
+# snowflake-admin — scripts partagés de la pipeline Snowflake
 
-Ce dépôt héberge la **logique complète** de lint et de déploiement
-Snowflake : les scripts (`scripts/lint_sql.py`, `scripts/deploy_snowflake.py`,
-etc.), le workflow réutilisable qui les orchestre
-(`.github/workflows/snowflake-deploy.yml`), **et** les Environments GitHub
-`qua`/`prd` avec leurs secrets Snowflake. Le code SQL à déployer, lui, vit
-dans un dépôt séparé :
+Ce dépôt héberge uniquement la **logique** de lint et de déploiement,
+mutualisée entre dépôts clients : `scripts/lint_sql.py`,
+`scripts/deploy_snowflake.py`, `scripts/rewrite_deployed_state.py`,
+`scripts/ordering.py`. Il n'y a ici **ni workflow, ni Environment, ni
+secret Snowflake**. Le workflow GitHub Actions complet, les Environments
+`qua`/`prd` et leurs secrets vivent dans le dépôt qui porte le code SQL à
+déployer, par exemple
 **[amine-ds/snowflake-git](https://github.com/amine-ds/snowflake-git)**.
 
 ## 1. Pourquoi deux dépôts, et comment ils communiquent
 
-- `snowflake-git` contient uniquement le code SQL (`sql/**`) et les 3
-  branches longues `DEV`/`QUAL`/`PRD`. Il ne détient aucun secret.
-- `snowflake-admin` (ce dépôt) contient tout le reste : les scripts, le
-  [reusable workflow](https://docs.github.com/en/actions/sharing-automations/reusing-workflows)
-  (`workflow_call`) qui les enchaîne, et les Environments `qua`/`prd`
-  (secrets + validation obligatoire sur `prd`).
-- Dans `snowflake-git`, un petit workflow "appelant" invoque ce reusable
-  workflow à chaque PR vers `QUAL`/`PRD` :
-  ```yaml
-  permissions:
-    contents: write   # le job deploy appelé committe l'état déployé
-  jobs:
-    deploy:
-      uses: amine-ds/snowflake-admin/.github/workflows/snowflake-deploy.yml@main
-      with:
-        target_env: QUA   # ou PRD
-  ```
-- **Important** : `environment:` ne peut PAS être posé sur ce job appelant
-  (celui qui fait `uses:`) — GitHub n'autorise qu'un sous-ensemble de clés
-  dessus (`name`, `uses`, `with`, `secrets`, `needs`, `if`, `concurrency`,
-  `permissions`), et `environment` n'en fait pas partie ; l'essayer fait
-  échouer la résolution du run entier avant même de démarrer un job
-  ("No jobs were run", sans erreur affichée). C'est pour ça que
-  `environment:` est posé à l'intérieur du reusable workflow, sur le job
-  `deploy` qui exécute réellement les étapes — il référence donc les
-  Environments `qua`/`prd` de **ce** dépôt (celui qui possède le fichier
-  de workflow où ce job est déclaré), pas ceux du dépôt appelant.
-- Un `workflow_call` hérite du contexte `github.*` (dépôt, ref, SHA,
-  événement) de l'appelant. C'est pour ça qu'un `actions/checkout@v4`
-  **sans** `repository:` explicite, dans le reusable workflow, checkoute le
-  code SQL de `snowflake-git` — mais ça ne met pas pour autant les fichiers
-  de ce dépôt (`snowflake-admin`) sur le runner : ils sont checkoutés
-  séparément, dans un sous-dossier `_admin/` (second `actions/checkout`,
-  avec `repository: amine-ds/snowflake-admin`), pour exécuter
-  `_admin/scripts/lint_sql.py` et `_admin/scripts/deploy_snowflake.py`
-  contre les fichiers du premier checkout.
+- `snowflake-git` contient le code SQL (zones à la racine, voir
+  `pipeline-zones.json`), les 3 branches longues `DEV`/`QUAL`/`PRD`, **et**
+  le fichier `.github/workflows/snowflake-cicd.yml` complet (lint +
+  déploiement), avec les Environments `qua`/`prd` (secrets + validation
+  obligatoire sur `prd`) configurés dans ce même dépôt.
+- `snowflake-admin` (ce dépôt) ne contient que les scripts Python ci-dessus,
+  sans aucun secret. Chaque job de `snowflake-git` les récupère via un
+  second `actions/checkout@v4` (`repository: amine-ds/snowflake-admin`,
+  `path: _admin`), à côté du checkout normal qui apporte les fichiers SQL,
+  puis exécute `_admin/scripts/lint_sql.py` / `_admin/scripts/deploy_snowflake.py`
+  contre ces fichiers.
+- **Pourquoi pas un reusable workflow (`workflow_call`) hébergé ici, comme
+  essayé un temps ?** Un job défini dans un reusable workflow qui référence
+  `environment:` ne reçoit **pas automatiquement** les secrets de cet
+  Environment quand il est appelé depuis un autre dépôt via `uses:` : le
+  dépôt appelant doit explicitement transmettre chaque secret, sinon ils
+  résolvent en chaîne vide, sans erreur visible dans les logs
+  (c'est documenté par GitHub : "the caller workflow must still pass the
+  secret... the secret resolves to an empty string... the workflow run
+  doesn't show an error"). Comme ce dépôt n'a par construction accès à
+  aucun secret Snowflake, il n'y avait rien à transmettre — d'où le choix
+  de garder un job normal dans `snowflake-git`, avec son `environment:`
+  propre, plutôt qu'un appel `uses:` vers `snowflake-admin`. Ce dépôt reste
+  donc volontairement **scripts-only**, mutualisable tel quel par d'autres
+  dépôts clients qui répliquent le même schéma de checkout.
 
 ## 2. Modèle de promotion par branches (côté snowflake-git)
 
@@ -139,10 +129,11 @@ openssl rsa -in rsa_key.p8 -pubout -out rsa_key.pub
 > l'autre environnement (vérifier qu'aucun grant transverse n'existe, p. ex.
 > sur un rôle public).
 
-### 3.2 GitHub Environments — DANS CE DÉPÔT (snowflake-admin)
+### 3.2 GitHub Environments — DANS LE DÉPÔT SQL (snowflake-git), PAS ICI
 
-`Settings > Environments` (sur `amine-ds/snowflake-admin`, pas sur
-`snowflake-git`) → créer deux environnements, nommés **exactement**
+`Settings > Environments` sur le dépôt qui porte le code SQL (ex.
+`amine-ds/snowflake-git`) — **pas** sur `snowflake-admin`, qui n'a accès à
+aucun secret — → créer deux environnements, nommés **exactement**
 `qua` et `prd` (en minuscules — GitHub ne fait pas de correspondance
 insensible à la casse ; un nom différent fait créer un nouvel Environment
 vide à la volée, sans secret, symptôme observé : "Secrets manquants" alors
@@ -167,14 +158,18 @@ qu'ils sont bien configurés ailleurs, sous un autre nom) :
 
 Ces noms d'Environment (`qua`/`prd`) doivent correspondre exactement à
 ceux utilisés par l'expression `environment:` du job `deploy` dans
-`.github/workflows/snowflake-deploy.yml`.
+`.github/workflows/snowflake-cicd.yml` (dans `snowflake-git`, pas ici).
 
-### 3.3 Pour qu'un autre dépôt utilise cette même pipeline
+### 3.3 Pour qu'un autre dépôt SQL utilise cette même pipeline mutualisée
 
-Il lui suffit de reproduire le schéma de job appelant de la section 1, en
-pointant toujours vers ce dépôt (`amine-ds/snowflake-admin`) — les
-Environments `qua`/`prd` et leurs secrets sont alors partagés entre tous
-les dépôts appelants, puisqu'ils vivent ici.
+Il lui suffit de copier `.github/workflows/snowflake-cicd.yml` depuis
+`snowflake-git` (le workflow pointe déjà vers
+`amine-ds/snowflake-admin@main` pour les scripts, sans rien à changer de
+ce côté), puis de créer **ses propres** Environments `qua`/`prd` avec
+**ses propres** secrets Snowflake (comptes de service distincts par
+client/dépôt — voir section 3.1). Seuls les scripts de ce dépôt
+(`snowflake-admin`) sont partagés ; chaque dépôt SQL garde son propre
+workflow, ses propres Environments et ses propres secrets.
 
 ## 4. Fonctionnement du lint (`scripts/lint_sql.py`)
 
