@@ -57,7 +57,7 @@ from ordering import compute_deployment_order
 # figure pas : la promotion vers dev ne passe pas par la pipeline.
 ALLOWED_ENVS = {"QUA", "PRD"}
 
-ENVIRONMENT_NAME = {"QUA": "qual", "PRD": "prod"}
+ENVIRONMENT_NAME = {"QUA": "qua", "PRD": "prd"}
 
 REQUIRED_SECRETS = [
     "SNOWFLAKE_ACCOUNT",

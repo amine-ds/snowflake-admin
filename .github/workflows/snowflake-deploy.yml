@@ -3,7 +3,7 @@ name: Snowflake Deploy (reusable)
 # Workflow APPELABLE (workflow_call) : scripts ET Environments/secrets
 # vivent ici, dans snowflake-admin. Un petit workflow "appelant", dans le
 # dépôt qui possède le code SQL à déployer (ex. snowflake-git), invoque
-# celui-ci à chaque PR vers qual/prod :
+# celui-ci à chaque PR vers QUAL/PRD :
 #
 #   permissions:
 #     contents: write   # nécessaire pour que le job deploy ci-dessous
@@ -19,8 +19,14 @@ name: Snowflake Deploy (reusable)
 # sur ce type de job (name/uses/with/secrets/needs/if/concurrency/
 # permissions), et `environment` n'en fait pas partie. C'est pour ça que
 # `environment:` est posé ICI, sur le job `deploy` qui exécute réellement
-# les étapes — il référence donc les Environments `qual`/`prod` de CE DEPOT
-# (snowflake-admin), pas ceux du dépôt appelant.
+# les étapes — il référence donc les Environments `qua`/`prd` de CE DEPOT
+# (snowflake-admin), pas ceux du dépôt appelant. Ces deux noms (en
+# minuscules) doivent correspondre EXACTEMENT à ceux créés dans
+# Settings > Environments de ce dépôt — GitHub ne fait pas de
+# correspondance insensible à la casse, et un nom qui ne correspond à
+# rien d'existant fait créer un nouvel Environment vide à la volée, sans
+# secret (symptôme observé : "Secrets manquants" malgré des secrets déjà
+# configurés ailleurs, sous un autre nom).
 #
 # Un `workflow_call` hérite du contexte `github.*` (dépôt, ref, SHA,
 # événement) de l'appelant : un `actions/checkout@v4` sans `repository:`
@@ -76,8 +82,8 @@ jobs:
     name: Déploiement Snowflake (${{ inputs.target_env }})
     needs: lint
     runs-on: ubuntu-latest
-    # Références les Environments "qual"/"prod" de CE dépôt (snowflake-admin).
-    environment: ${{ inputs.target_env == 'PRD' && 'prod' || 'qual' }}
+    # Références les Environments "qua"/"prd" de CE dépôt (snowflake-admin).
+    environment: ${{ inputs.target_env == 'PRD' && 'prd' || 'qua' }}
     steps:
       - name: Checkout du code SQL (dépôt appelant)
         uses: actions/checkout@v4

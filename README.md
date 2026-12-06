@@ -4,7 +4,7 @@ Ce dépôt héberge la **logique complète** de lint et de déploiement
 Snowflake : les scripts (`scripts/lint_sql.py`, `scripts/deploy_snowflake.py`,
 etc.), le workflow réutilisable qui les orchestre
 (`.github/workflows/snowflake-deploy.yml`), **et** les Environments GitHub
-`qual`/`prod` avec leurs secrets Snowflake. Le code SQL à déployer, lui, vit
+`qua`/`prd` avec leurs secrets Snowflake. Le code SQL à déployer, lui, vit
 dans un dépôt séparé :
 **[amine-ds/snowflake-git](https://github.com/amine-ds/snowflake-git)**.
 
@@ -14,8 +14,8 @@ dans un dépôt séparé :
   branches longues `DEV`/`QUAL`/`PRD`. Il ne détient aucun secret.
 - `snowflake-admin` (ce dépôt) contient tout le reste : les scripts, le
   [reusable workflow](https://docs.github.com/en/actions/sharing-automations/reusing-workflows)
-  (`workflow_call`) qui les enchaîne, et les Environments `qual`/`prod`
-  (secrets + validation obligatoire sur `prod`).
+  (`workflow_call`) qui les enchaîne, et les Environments `qua`/`prd`
+  (secrets + validation obligatoire sur `prd`).
 - Dans `snowflake-git`, un petit workflow "appelant" invoque ce reusable
   workflow à chaque PR vers `QUAL`/`PRD` :
   ```yaml
@@ -35,7 +35,7 @@ dans un dépôt séparé :
   ("No jobs were run", sans erreur affichée). C'est pour ça que
   `environment:` est posé à l'intérieur du reusable workflow, sur le job
   `deploy` qui exécute réellement les étapes — il référence donc les
-  Environments `qual`/`prod` de **ce** dépôt (celui qui possède le fichier
+  Environments `qua`/`prd` de **ce** dépôt (celui qui possède le fichier
   de workflow où ce job est déclaré), pas ceux du dépôt appelant.
 - Un `workflow_call` hérite du contexte `github.*` (dépôt, ref, SHA,
   événement) de l'appelant. C'est pour ça qu'un `actions/checkout@v4`
@@ -65,7 +65,7 @@ PRD ──(create branch TICKET-123)──> TICKET-123
 ```
 
 (Les noms de branches `DEV`/`QUAL`/`PRD` sont en majuscules ; les
-Environments GitHub `qual`/`prod` et les codes d'environnement Snowflake
+Environments GitHub `qua`/`prd` et les codes d'environnement Snowflake
 `QUA`/`PRD` sont des identifiants distincts, choisis indépendamment.)
 
 - Une branche de ticket est créée **depuis `PRD`** (jamais depuis `DEV` ou
@@ -76,7 +76,7 @@ Environments GitHub `qual`/`prod` et les codes d'environnement Snowflake
   l'environnement Snowflake `QUA`, **sans validation manuelle**.
 - PR vers `PRD` : lint automatique, puis déploiement sur `PRD`, bloqué
   tant qu'un reviewer n'a pas cliqué "Approve and deploy" sur l'Environment
-  GitHub `prod` (configuré dans ce dépôt, voir section 3).
+  GitHub `prd` (configuré dans ce dépôt, voir section 3).
 
 Comme pour l'ancien modèle à une seule branche, le déploiement a lieu
 **avant** le merge (sur la PR elle-même) : la PR reste ouverte le temps que
@@ -142,15 +142,19 @@ openssl rsa -in rsa_key.p8 -pubout -out rsa_key.pub
 ### 3.2 GitHub Environments — DANS CE DÉPÔT (snowflake-admin)
 
 `Settings > Environments` (sur `amine-ds/snowflake-admin`, pas sur
-`snowflake-git`) → créer deux environnements :
+`snowflake-git`) → créer deux environnements, nommés **exactement**
+`qua` et `prd` (en minuscules — GitHub ne fait pas de correspondance
+insensible à la casse ; un nom différent fait créer un nouvel Environment
+vide à la volée, sans secret, symptôme observé : "Secrets manquants" alors
+qu'ils sont bien configurés ailleurs, sous un autre nom) :
 
-**`qual`**
+**`qua`**
 - Pas de "Required reviewers" (déploiement automatique, sans validation).
 - Environment secrets : `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER` (`SVC_CICD_QUAL`),
   `SNOWFLAKE_PRIVATE_KEY`, `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` (si clé
   chiffrée), `SNOWFLAKE_ROLE` (`ROLE_CICD_QUAL`), `SNOWFLAKE_WAREHOUSE`.
 
-**`prod`**
+**`prd`**
 - **Required reviewers** : ajouter le ou les comptes GitHub des admins
   Snowflake habilités à valider le déploiement prod.
 - Ne PAS utiliser "Deployment branches and tags" restreint à une branche :
@@ -161,7 +165,7 @@ openssl rsa -in rsa_key.p8 -pubout -out rsa_key.pub
 - Environment secrets : mêmes noms que ci-dessus, avec les valeurs du
   compte `SVC_CICD_PROD` / `ROLE_CICD_PROD`.
 
-Ces noms d'Environment (`qual`/`prod`) doivent correspondre exactement à
+Ces noms d'Environment (`qua`/`prd`) doivent correspondre exactement à
 ceux utilisés par l'expression `environment:` du job `deploy` dans
 `.github/workflows/snowflake-deploy.yml`.
 
@@ -169,7 +173,7 @@ ceux utilisés par l'expression `environment:` du job `deploy` dans
 
 Il lui suffit de reproduire le schéma de job appelant de la section 1, en
 pointant toujours vers ce dépôt (`amine-ds/snowflake-admin`) — les
-Environments `qual`/`prod` et leurs secrets sont alors partagés entre tous
+Environments `qua`/`prd` et leurs secrets sont alors partagés entre tous
 les dépôts appelants, puisqu'ils vivent ici.
 
 ## 4. Fonctionnement du lint (`scripts/lint_sql.py`)
@@ -273,7 +277,7 @@ comportement : ça révèle un prérequis manquant au lieu de le cacher) :
 
 L'ordre calculé et la raison de chaque dépendance détectée sont affichés
 dans le résumé du job **lint** (donc visibles **avant** toute validation
-manuelle, y compris sur l'Environment `prod`) — pas seulement dans le job
+manuelle, y compris sur l'Environment `prd`) — pas seulement dans le job
 de déploiement.
 
 ### Convention de zones/dossiers par dépôt appelant (`pipeline-zones.json`)
