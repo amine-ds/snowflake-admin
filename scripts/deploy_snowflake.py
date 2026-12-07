@@ -158,6 +158,74 @@ def force_target_warehouse_env(sql: str, target_env: str) -> str:
     return WAREHOUSE_PATTERN.sub(repl, sql)
 
 
+ARTIFACT_DIR = os.environ.get("DEPLOYMENT_ARTIFACT_DIR", "deployment_artifact")
+
+
+def write_combined_deployment_file(
+    target_env: str,
+    order: list[str],
+    reasons: list[str],
+    sql_by_file: dict[str, str],
+    results: list[tuple[str, bool, str]],
+) -> str:
+    """Regroupe le SQL qui sera (ou a été) envoyé à Snowflake pour chaque
+    fichier (déjà substitué vEnv/warehouse) en un seul fichier de
+    déploiement, dans l'ordre calculé par compute_deployment_order.
+
+    Appelé une première fois AVANT toute exécution (`results` vide : tous les
+    fichiers sont marqués PLANIFIÉ) afin que l'artefact existe même si
+    Snowflake n'est jamais contacté (échec de connexion, job annulé...), puis
+    une seconde fois APRÈS la boucle de déploiement pour remplacer ce statut
+    par le résultat réel (OK / ÉCHEC) de chaque fichier. Sert de preuve
+    d'audit — ce fichier est ensuite zippé et publié sur la PR (voir le
+    workflow) : c'est l'exact contenu envoyé, pas le contenu du dépôt."""
+    os.makedirs(ARTIFACT_DIR, exist_ok=True)
+    status_by_file = {f: ok for f, ok, _ in results}
+
+    def status_label(f: str) -> str:
+        if f not in status_by_file:
+            return "PLANIFIÉ (pas encore exécuté)"
+        return "OK" if status_by_file[f] else "ÉCHEC"
+
+    banner_width = 70
+    blocks = [
+        f"-- Fichier de déploiement regroupé — cible {target_env}",
+        f"-- Généré le {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
+        f"-- {len(order)} fichier(s), dans l'ordre de déploiement calculé "
+        "(voir manifest.md pour le détail des dépendances).",
+        "",
+    ]
+    for i, f in enumerate(order, start=1):
+        blocks.append("-" * banner_width)
+        blocks.append(f"-- [{i}/{len(order)}] {f}  ({status_label(f)})")
+        blocks.append("-" * banner_width)
+        blocks.append(sql_by_file.get(f, "-- (non généré : échec avant substitution)"))
+        blocks.append("")
+
+    out_path = os.path.join(ARTIFACT_DIR, f"deployment_{target_env}.sql")
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(blocks))
+
+    manifest_lines = [
+        f"# Déploiement {target_env}",
+        "",
+        "## Ordre de déploiement",
+        "",
+    ]
+    mark_by_label = {"OK": "✅", "ÉCHEC": "❌", "PLANIFIÉ (pas encore exécuté)": "⏳"}
+    for i, f in enumerate(order, start=1):
+        mark = mark_by_label[status_label(f)]
+        manifest_lines.append(f"{i}. {mark} `{f}`")
+    manifest_lines += ["", "## Dépendances détectées", ""]
+    manifest_lines += [f"- {r}" for r in reasons] or ["- (aucune)"]
+    manifest_path = os.path.join(ARTIFACT_DIR, "manifest.md")
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(manifest_lines) + "\n")
+
+    log(f"📦 Fichier de déploiement regroupé écrit : {out_path}")
+    return out_path
+
+
 def connect() -> snowflake.connector.SnowflakeConnection:
     private_key_der = load_private_key(
         os.environ["SNOWFLAKE_PRIVATE_KEY"],
@@ -218,6 +286,28 @@ def main(argv: list[str]) -> int:
         log(f"  (raison : {r})")
 
     results: list[tuple[str, bool, str]] = []  # (fichier, succès, détail)
+    sql_by_file: dict[str, str] = {}  # SQL qui sera envoyé, après substitution
+
+    # On calcule et on écrit le fichier de déploiement regroupé AVANT de
+    # contacter Snowflake : l'artefact (et son zip, voir le workflow) existe
+    # donc même si la connexion échoue ou si le job est annulé — tous les
+    # fichiers y apparaissent marqués PLANIFIÉ (`results` encore vide).
+    for file_path in files:
+        try:
+            with open(file_path, encoding="utf-8") as fh:
+                sql = fh.read()
+            sql = force_target_env(sql, target_env)
+            sql = force_target_warehouse_env(sql, target_env)
+            sql_by_file[file_path] = sql
+        except Exception as exc:  # noqa: BLE001
+            log(f"❌ Substitution impossible sur {file_path} : {exc}")
+            print(f"::error file={file_path},title=Substitution vEnv/warehouse::{exc}")
+            write_step_summary(f"### Déploiement {target_env}\n\n❌ Substitution impossible sur `{file_path}` : {exc}\n")
+            write_combined_deployment_file(target_env, files, result.reasons, sql_by_file, results)
+            return 1
+
+    write_combined_deployment_file(target_env, files, result.reasons, sql_by_file, results)
+
     try:
         conn = connect()
     except Exception as exc:  # noqa: BLE001
@@ -234,12 +324,7 @@ def main(argv: list[str]) -> int:
             start = time.monotonic()
             log(f"--- Déploiement de {file_path} sur {target_env} ---")
             try:
-                with open(file_path, encoding="utf-8") as fh:
-                    sql = fh.read()
-
-                sql = force_target_env(sql, target_env)
-                sql = force_target_warehouse_env(sql, target_env)
-
+                sql = sql_by_file[file_path]
                 cur.execute(sql)
                 rows = list(cur)
                 for row in rows:
@@ -258,12 +343,14 @@ def main(argv: list[str]) -> int:
     except Exception as exc:  # noqa: BLE001
         log(f"❌ Déploiement {target_env} interrompu : {exc.__class__.__name__}: {exc}")
         write_step_summary(_summary(target_env, results, interrupted=True))
+        write_combined_deployment_file(target_env, files, result.reasons, sql_by_file, results)
         return 1
     finally:
         conn.close()
 
     log(f"✅ {len(files)} script(s) déployé(s) sur {target_env}.")
     write_step_summary(_summary(target_env, results, interrupted=False))
+    write_combined_deployment_file(target_env, files, result.reasons, sql_by_file, results)
     return 0
 
 
