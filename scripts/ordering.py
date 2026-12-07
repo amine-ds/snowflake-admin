@@ -24,10 +24,14 @@ Principe (volontairement naïf — pas un vrai parseur SQL) :
      d'ordre à gérer avec un objet qui existe déjà dans l'environnement
      cible.
   4. Tri topologique du graphe de dépendances obtenu, en départageant les
-     égalités par zone, puis par type d'objet, puis par ordre alphabétique
-     du chemin — déterministe, donc reproductible d'un environnement à
-     l'autre. Une boucle fait échouer le calcul avec le détail des
-     fichiers en cause.
+     égalités par zone, puis par type d'objet (un TASK est toujours
+     départagé en dernier parmi les candidats prêts d'une même zone — une
+     task consomme généralement tout le reste ; -- depends-on peut comme
+     d'habitude forcer un ordre différent, cette dérogation reste une
+     contrainte dure appliquée avant le départage), puis par ordre
+     alphabétique du chemin — déterministe, donc reproductible d'un
+     environnement à l'autre. Une boucle fait échouer le calcul avec le
+     détail des fichiers en cause.
 
 Zones et convention de dossiers : ce module sert plusieurs dépôts
 appelants, qui n'organisent pas forcément leur SQL de la même façon (ex.
@@ -72,10 +76,20 @@ COMMENT_PATTERN_LINE = re.compile(r"--[^\n]*")
 DECLARE_VAR_PATTERN = re.compile(r"\b(v\w+)\s+varchar\s*:=\s*(.+?);", re.IGNORECASE | re.DOTALL)
 
 CREATE_OBJECT_PATTERN = re.compile(
-    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:DYNAMIC\s+)?(TABLE|VIEW|TASK)\b"
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:DYNAMIC\s+)?"
+    r"(TABLE|VIEW|TASK|FUNCTION|PROCEDURE|STREAM|STAGE)\b"
     r"(?:(?!;).)*?IDENTIFIER\s*\(\s*:(\w+)\s*\)",
     re.IGNORECASE | re.DOTALL,
 )
+
+# Une task est toujours départagée en dernier parmi les fichiers prêts d'une
+# même zone (elle consomme généralement tout le reste : tables, vues,
+# fonctions, procédures, streams...) ; les autres types gardent l'ordre
+# alphabétique, qui n'a pas d'autre signification que la reproductibilité.
+# Ce tie-break ne s'applique qu'entre fichiers sans contrainte restante : une
+# dépendance explicite (détectée ou -- depends-on) reste une contrainte dure,
+# vérifiée avant ce départage, donc toujours prioritaire sur cette règle.
+_TASK_TYPE = "TASK"
 
 DEPENDS_ON_PATTERN = re.compile(r"--\s*depends-on\s*:\s*(.+)", re.IGNORECASE)
 
@@ -115,6 +129,12 @@ def zone_of(path: str, zone_ranks: dict[str, int] | None = None) -> str | None:
 def _zone_rank(path: str, zone_ranks: dict[str, int]) -> int:
     zone = zone_of(path, zone_ranks)
     return zone_ranks[zone] if zone is not None else len(zone_ranks) + 1
+
+
+def _type_rank(object_type: str) -> tuple[int, str]:
+    """Départage par type d'objet : un TASK passe toujours après tout le
+    reste (1, ...), les autres types gardent l'ordre alphabétique (0, ...)."""
+    return (1, object_type) if object_type == _TASK_TYPE else (0, object_type)
 
 
 def parse_declared_vars(sql_no_comments: str) -> dict[str, str]:
@@ -229,7 +249,7 @@ def compute_deployment_order(files: list[str]) -> OrderingResult:
     while remaining:
         ready = sorted(
             (f for f in remaining if deps[f] <= set(ordered)),
-            key=lambda f: (_zone_rank(f, zone_ranks), file_info[f]["type"], f),
+            key=lambda f: (_zone_rank(f, zone_ranks), _type_rank(file_info[f]["type"]), f),
         )
         if not ready:
             cycle = ", ".join(sorted(remaining))

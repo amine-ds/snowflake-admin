@@ -234,13 +234,18 @@ cas le déploiement échoue avec « object does not exist », ce qui est le bon
 comportement : ça révèle un prérequis manquant au lieu de le cacher) :
 
 1. **Objet créé par chaque fichier** : on repère la clause
-   `CREATE ... IDENTIFIER(:variable)`, puis on résout la valeur littérale de
-   cette variable en remontant les concaténations (`||`) du `DECLARE`
-   jusqu'à un littéral. Si ce littéral contient des points
-   (`base.schéma.objet`), seul le dernier segment est gardé ; un préfixe
-   d'environnement connu (`DEV_`/`QUA_`/`PRD_`/`NP_`) est retiré, pour
-   comparer les noms indépendamment de l'environnement et de l'ancienne
-   convention de nommage.
+   `CREATE ... IDENTIFIER(:variable)` pour les types reconnus — `TABLE`,
+   `VIEW`, `TASK`, `FUNCTION`, `PROCEDURE`, `STREAM`, `STAGE` (y compris en
+   `DYNAMIC TABLE`) — puis on résout la valeur littérale de cette variable
+   en remontant les concaténations (`||`) du `DECLARE` jusqu'à un littéral.
+   Si ce littéral contient des points (`base.schéma.objet`), seul le
+   dernier segment est gardé ; un préfixe d'environnement connu
+   (`DEV_`/`QUA_`/`PRD_`/`NP_`) est retiré, pour comparer les noms
+   indépendamment de l'environnement et de l'ancienne convention de
+   nommage. Un type non reconnu (par ex. aucun autre type Snowflake n'est
+   actuellement détecté) n'est simplement pas vu comme un objet créé : il
+   lui faut systématiquement une dérogation `-- depends-on` côté fichier
+   qui en dépend (voir point 4).
 2. **Détection des dépendances** : pour chaque paire de fichiers (A, B) de
    la PR, si le nom d'objet de A apparaît comme **mot entier** dans le texte
    de B (hors commentaires), alors A est déployé avant B. Une recherche de
@@ -249,10 +254,19 @@ comportement : ça révèle un prérequis manquant au lieu de le cacher) :
    faux positif (contrainte en trop) est sans gravité, contrairement à une
    dépendance manquante.
 3. **Tri topologique** du graphe obtenu, en départageant les égalités par
-   zone, puis par type d'objet, puis par ordre alphabétique du chemin —
-   déterministe, donc reproductible d'un environnement à l'autre. Une
-   dépendance circulaire fait échouer le job avec le détail des fichiers
-   en cause, **avant tout déploiement**.
+   zone, puis par type d'objet — **un `TASK` est toujours départagé en
+   dernier** parmi les fichiers prêts d'une même zone (il consomme en
+   général tout le reste : tables, vues, fonctions, procédures, streams...),
+   les autres types gardant l'ordre alphabétique, qui n'a pas d'autre
+   vocation que la reproductibilité — puis par ordre alphabétique du
+   chemin. Ce départage ne s'applique qu'entre fichiers **sans contrainte
+   restante** : une dépendance explicite (détectée ou `-- depends-on`,
+   point 4) reste une contrainte dure vérifiée avant ce départage, donc
+   toujours prioritaire — une `-- depends-on: NOM_TASK` peut donc très bien
+   forcer une task à être déployée avant un autre fichier, malgré cette
+   règle par défaut. Déterministe, donc reproductible d'un environnement à
+   l'autre. Une dépendance circulaire fait échouer le job avec le détail
+   des fichiers en cause, **avant tout déploiement**.
 4. **Dérogation manuelle**, pour les cas que la détection automatique ne
    peut pas voir (SQL dynamique, nom construit morceau par morceau) : un
    commentaire dans le script qui a besoin de la dépendance —
