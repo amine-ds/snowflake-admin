@@ -185,31 +185,30 @@ Bloque la PR si un fichier `.sql` modifié contient :
 
 `DEV` reste accepté par le lint pour des tests manuels locaux (un script non
 encore commité, en cours de développement, peut temporairement porter cette
-valeur), mais un fichier **committé** doit toujours porter `'PRD'` — voir
+valeur), mais un fichier **committé** doit toujours porter `'QUA'` — voir
 section 5 — et le déploiement ne cible jamais DEV lui-même.
 
 ## 5. Fonctionnement du déploiement (`scripts/deploy_snowflake.py`)
 
-Les scripts contiennent toujours une ligne `vEnv varchar := 'PRD'` : c'est
+Les scripts contiennent toujours une ligne `vEnv varchar := 'QUA'` : c'est
 la seule valeur versionnée dans le dépôt (même convention que pour le
-warehouse ci-dessous — le fichier contient toujours la valeur de PROD), le
-lint bloque toute autre valeur commitée (`no-non-prod-venv-in-file`). **Le
+warehouse ci-dessous — le fichier contient toujours la valeur non-prod), le
+lint bloque toute autre valeur commitée (`no-prod-venv-in-file`). **Le
 script de déploiement remplace cette valeur en mémoire**, uniquement pour
 la requête envoyée à Snowflake, en fonction du job qui l'exécute (`QUA`
-pour le job qual — remplacement effectif par `'QUA'` ; `PRD` pour le job
-prod — la valeur du fichier est déjà la bonne, le remplacement est un
-no-op) — **le fichier dans le dépôt, lui, ne change jamais** : il garde
-toujours `vEnv='PRD'`, quelle que soit la branche où on le regarde.
+pour le job qual — la valeur du fichier est déjà la bonne, le remplacement
+est un no-op ; `PRD` pour le job prod — remplacement effectif par `'PRD'`)
+— **le fichier dans le dépôt, lui, ne change jamais** : il garde toujours
+`vEnv='QUA'`, quelle que soit la branche où on le regarde.
 
 **Même principe pour les warehouses, avec une convention différente.** Les
 tables dynamiques et les tasks référencent leur warehouse en dur
 (`WAREHOUSE = ...`) : cette clause n'accepte pas une variable de session en
-DDL, donc le nom reste toujours écrit en clair — mais **toujours le nom de
-PROD, sans préfixe** (ex. `COMPUTE_WH`), seule valeur versionnée (lint
-`no-non-prod-warehouse-in-file`). Au déploiement, le script ajoute **en
-mémoire uniquement** le préfixe non-prod `NP_` (ex. `NP_COMPUTE_WH`,
-partagé par DEV et QUA) si la cible est `QUA`, et laisse le nom tel quel
-si la cible est `PRD`.
+DDL, donc le nom reste toujours écrit en clair — mais **toujours préfixé
+non-prod** (ex. `NP_COMPUTE_WH`, partagé par DEV et QUA), seule valeur
+versionnée (lint `no-prod-warehouse-in-file`). Au déploiement, le script
+retire **en mémoire uniquement** le préfixe `NP_` si la cible est `PRD`,
+et laisse le nom tel quel si la cible est `QUA`.
 
 Aucun des deux champs n'est jamais réécrit sur disque : un fichier donné a
 donc toujours le même contenu, quelle que soit la branche où on le

@@ -14,12 +14,14 @@ Modèle de promotion par branches (dev → qual → prod) :
     validation manuelle via l'Environment GitHub 'prod').
   - Ce script ne déploie donc jamais sur DEV lui-même (ALLOWED_ENVS ne
     contient que QUA et PRD).
-  - Un fichier committé contient toujours vEnv='PRD' (lint
-    no-non-prod-venv-in-file) : pour TARGET_ENV=QUA, ce script la remplace
-    en mémoire par 'QUA' ; pour TARGET_ENV=PRD, la valeur du fichier est
-    déjà la bonne (le remplacement est alors un no-op). `DEV` reste accepté
-    en entrée (test manuel local du développeur avant de committer), même
-    si un fichier committé ne devrait jamais l'avoir.
+  - Un fichier committé contient toujours vEnv='QUA' et un warehouse
+    préfixé NP_ (lint no-prod-venv-in-file / no-prod-warehouse-in-file) :
+    pour TARGET_ENV=QUA, la valeur du fichier est déjà la bonne (le
+    remplacement est alors un no-op) ; pour TARGET_ENV=PRD, ce script
+    remplace vEnv en mémoire par 'PRD' et retire le préfixe NP_ du
+    warehouse. `DEV` reste accepté en entrée (test manuel local du
+    développeur avant de committer), même si un fichier committé ne
+    devrait jamais l'avoir.
 
 Chaque fichier .sql est envoyé tel quel en UNE seule instruction : les scripts
 du client sont des blocs anonymes (DECLARE ... BEGIN ... END;) qui doivent

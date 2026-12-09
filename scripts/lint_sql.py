@@ -11,13 +11,13 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
-  - vEnv doit toujours être déclaré avec la valeur 'PRD' dans le fichier :
+  - vEnv doit toujours être déclaré avec la valeur 'QUA' dans le fichier :
     c'est la seule valeur versionnée, quelle que soit la branche (le fichier
-    contient toujours ce qui est réellement déployé en prod) ; seul QUA est
-    substitué en mémoire au déploiement qual (voir deploy_snowflake.py)
-  - un warehouse (WAREHOUSE = ...) ne doit jamais être préfixé NP_ dans le
-    fichier : le dépôt ne contient que le nom de warehouse de PROD, le
-    préfixe NP_ n'est ajouté qu'en mémoire au déploiement QUA (voir
+    contient toujours la valeur non-prod) ; seul PRD est substitué en
+    mémoire au déploiement prod (voir deploy_snowflake.py)
+  - un warehouse (WAREHOUSE = ...) doit toujours être préfixé NP_ dans le
+    fichier : le dépôt ne contient que le nom de warehouse non-prod, le
+    préfixe NP_ n'est retiré qu'en mémoire au déploiement PRD (voir
     deploy_snowflake.py)
   - fichier rangé dans un dossier de zone reconnu (ordonnancement des
     dépendances entre scripts lors du déploiement, voir README section 5) —
@@ -132,25 +132,26 @@ VENV_DECLARATION_PATTERN = re.compile(r"vEnv\s+varchar\s*:=", re.IGNORECASE)
 VENV_LITERAL_PATTERN = re.compile(r"vEnv\s+varchar\s*:=\s*'([^']*)'", re.IGNORECASE)
 
 
-def check_venv_not_promoted(sql_no_comments: str, path: str) -> list[Violation]:
-    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'PRD'` :
+def check_venv_not_baseline(sql_no_comments: str, path: str) -> list[Violation]:
+    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'QUA'` :
     c'est la seule valeur stockée dans le dépôt, quelle que soit la branche
-    (même convention que pour le warehouse — voir check_warehouse_not_prefixed
-    : le fichier contient toujours la valeur de PROD). `QUA` est substitué en
-    mémoire par deploy_snowflake.py (force_target_env) pour le déploiement
-    qual ; pour PRD, la valeur du fichier est déjà la bonne, rien à changer.
-    `DEV` reste accepté temporairement en local (tests manuels du
-    développeur avant de committer), mais jamais dans un fichier committé."""
+    (même convention que pour le warehouse — voir
+    check_warehouse_missing_np_prefix : le fichier contient toujours la
+    valeur non-prod). `PRD` est substitué en mémoire par deploy_snowflake.py
+    (force_target_env) pour le déploiement prod ; pour QUA, la valeur du
+    fichier est déjà la bonne, rien à changer. `DEV` reste accepté
+    temporairement en local (tests manuels du développeur avant de
+    committer), mais jamais dans un fichier committé."""
     violations = []
     for i, line in enumerate(sql_no_comments.splitlines(), start=1):
         m = VENV_LITERAL_PATTERN.search(line)
-        if m and m.group(1).upper() != "PRD":
+        if m and m.group(1).upper() != "QUA":
             violations.append(
                 Violation(
-                    path, i, "no-non-prod-venv-in-file",
+                    path, i, "no-prod-venv-in-file",
                     f"vEnv déclaré avec la valeur '{m.group(1)}' : le fichier doit toujours "
-                    "déclarer vEnv varchar := 'PRD', le déploiement qual remplace cette "
-                    "valeur en mémoire par 'QUA', jamais écrite sur disque.",
+                    "déclarer vEnv varchar := 'QUA', le déploiement prod remplace cette "
+                    "valeur en mémoire par 'PRD', jamais écrite sur disque.",
                 )
             )
     return violations
@@ -169,13 +170,13 @@ def check_hardcoded_db(sql_no_comments: str, path: str) -> list[Violation]:
     """Détecte un nom de base en dur : DEV/QUA/PRD utilisé tel quel comme
     identifiant (une seule base par environnement ; BRZ/SLV/GLD sont des
     schémas à l'intérieur, pas des bases séparées), sauf :
-      - sur la ligne de déclaration de vEnv elle-même (toujours 'PRD' dans
-        un fichier versionné — voir check_venv_not_promoted — ce n'est pas
+      - sur la ligne de déclaration de vEnv elle-même (toujours 'QUA' dans
+        un fichier versionné — voir check_venv_not_baseline — ce n'est pas
         un hardcode à corriger) ;
       - dans une chaîne de caractères '...' (texte libre, ex. un COMMENT),
         qui n'est pas un identifiant ;
       - dans une clause WAREHOUSE = ... (gérée séparément, voir
-        check_warehouse_env_prefix, car on ne peut pas y mettre une
+        check_warehouse_missing_np_prefix, car on ne peut pas y mettre une
         variable de session en DDL)."""
     violations = []
     envs = "|".join(ALLOWED_ENVS)
@@ -228,27 +229,29 @@ def check_secrets(raw: str, path: str) -> list[Violation]:
 NON_PROD_WAREHOUSE_PREFIX = "NP_"
 
 
-def check_warehouse_not_prefixed(sql_no_comments: str, path: str) -> list[Violation]:
-    """Un fichier versionné doit toujours contenir le nom de warehouse de
-    PROD (sans préfixe NP_) : c'est la seule valeur stockée dans le dépôt.
-    Le préfixe NP_ n'est ajouté qu'en mémoire, pour la requête envoyée à
-    Snowflake lors d'un déploiement QUA (voir
+def check_warehouse_missing_np_prefix(sql_no_comments: str, path: str) -> list[Violation]:
+    """Un fichier versionné doit toujours contenir le nom de warehouse
+    non-prod (préfixé NP_) : c'est la seule valeur stockée dans le dépôt.
+    Le préfixe NP_ n'est retiré qu'en mémoire, pour la requête envoyée à
+    Snowflake lors d'un déploiement PRD (voir
     deploy_snowflake.force_target_warehouse_env) ; il ne doit jamais être
-    écrit dans un fichier (sinon une branche de ticket créée depuis PRD
-    diverge de QUAL sur ce champ, pour un fichier qu'elle ne touche
+    absent d'un fichier committé (sinon une branche de ticket créée depuis
+    PRD diverge de QUAL sur ce champ, pour un fichier qu'elle ne touche
     pourtant pas réellement)."""
     violations = []
     for i, line in enumerate(sql_no_comments.splitlines(), start=1):
         for m in WAREHOUSE_PATTERN.finditer(line):
             name = m.group(1)
-            if name.upper().startswith(NON_PROD_WAREHOUSE_PREFIX):
+            if name.startswith(":"):
+                continue  # variable de session, rien à vérifier ici
+            if not name.upper().startswith(NON_PROD_WAREHOUSE_PREFIX):
                 violations.append(
                     Violation(
-                        path, i, "no-non-prod-warehouse-in-file",
-                        f"Warehouse '{name}' préfixé {NON_PROD_WAREHOUSE_PREFIX} committé en dur : "
-                        "le fichier doit toujours contenir le nom de warehouse de PROD "
-                        f"('{name[len(NON_PROD_WAREHOUSE_PREFIX):]}'), le préfixe est ajouté "
-                        "uniquement au déploiement, jamais sur disque.",
+                        path, i, "no-prod-warehouse-in-file",
+                        f"Warehouse '{name}' committé sans préfixe {NON_PROD_WAREHOUSE_PREFIX} : "
+                        "le fichier doit toujours contenir le nom de warehouse non-prod "
+                        f"('{NON_PROD_WAREHOUSE_PREFIX}{name}'), le préfixe n'est retiré "
+                        "qu'au déploiement en PRD, jamais sur disque.",
                     )
                 )
     return violations
@@ -283,8 +286,8 @@ def lint_file(path: str) -> list[Violation]:
     violations += check_hardcoded_db(clean, path)
     violations += check_header_comment(raw, path)
     violations += check_secrets(raw, path)
-    violations += check_venv_not_promoted(clean, path)
-    violations += check_warehouse_not_prefixed(clean, path)
+    violations += check_venv_not_baseline(clean, path)
+    violations += check_warehouse_missing_np_prefix(clean, path)
     violations += check_zone_folder(path)
 
     if violations:
