@@ -11,10 +11,16 @@ Vérifie les bonnes pratiques attendues par l'équipe Manitowoc :
   - présence d'un bloc DECLARE ... vEnv ... pour piloter l'environnement
   - présence d'un en-tête de commentaire (Auteur / Date / Description)
   - pas de mot de passe ou de clé en clair dans le script
-  - vEnv doit toujours être déclaré avec la valeur 'QUA' dans le fichier :
-    c'est la seule valeur versionnée, quelle que soit la branche (le fichier
-    contient toujours la valeur non-prod) ; seul PRD est substitué en
-    mémoire au déploiement prod (voir deploy_snowflake.py)
+  - vEnv doit toujours être déclaré avec une valeur non-prod ('QUA' ou
+    'DEV') dans le fichier, jamais 'PRD' : le développeur peut committer
+    indifféremment l'une ou l'autre selon l'environnement sur lequel il a
+    testé localement, le déploiement remplace cette valeur en mémoire par
+    la cible réelle (QUA ou PRD) à chaque fois, quelle que soit la valeur
+    de départ dans le fichier (voir deploy_snowflake.py)
+  - vEnv est la seule variable de session à déclarer : pas de vSchema /
+    vTable / vTableComplet séparés — `USE DATABASE IDENTIFIER(:vEnv);` en
+    début de bloc suffit à fixer la base, le schéma et l'objet restent
+    écrits en dur (ex. `CREATE OR REPLACE DYNAMIC TABLE SILV.MA_TABLE`)
   - un warehouse (WAREHOUSE = ...) doit toujours être préfixé NP_ dans le
     fichier : le dépôt ne contient que le nom de warehouse non-prod, le
     préfixe NP_ n'est retiré qu'en mémoire au déploiement PRD (voir
@@ -131,27 +137,30 @@ VENV_DECLARATION_PATTERN = re.compile(r"vEnv\s+varchar\s*:=", re.IGNORECASE)
 
 VENV_LITERAL_PATTERN = re.compile(r"vEnv\s+varchar\s*:=\s*'([^']*)'", re.IGNORECASE)
 
+NON_PROD_VENV_VALUES = {"QUA", "DEV"}
+
 
 def check_venv_not_baseline(sql_no_comments: str, path: str) -> list[Violation]:
-    """Un fichier versionné doit toujours déclarer `vEnv varchar := 'QUA'` :
-    c'est la seule valeur stockée dans le dépôt, quelle que soit la branche
-    (même convention que pour le warehouse — voir
-    check_warehouse_missing_np_prefix : le fichier contient toujours la
-    valeur non-prod). `PRD` est substitué en mémoire par deploy_snowflake.py
-    (force_target_env) pour le déploiement prod ; pour QUA, la valeur du
-    fichier est déjà la bonne, rien à changer. `DEV` reste accepté
-    temporairement en local (tests manuels du développeur avant de
-    committer), mais jamais dans un fichier committé."""
+    """Un fichier versionné doit toujours déclarer `vEnv` avec une valeur
+    non-prod (`'QUA'` ou `'DEV'`), jamais `'PRD'` : le développeur committe
+    la valeur sur laquelle il a testé localement (même convention que pour
+    le warehouse — voir check_warehouse_missing_np_prefix : le fichier
+    contient toujours la valeur non-prod). deploy_snowflake.py
+    (force_target_env) remplace cette valeur en mémoire par la cible réelle
+    (QUA ou PRD) à chaque déploiement, quelle que soit la valeur de départ
+    — y compris si le fichier committé porte `'DEV'`, qui n'est jamais une
+    cible de déploiement elle-même."""
     violations = []
     for i, line in enumerate(sql_no_comments.splitlines(), start=1):
         m = VENV_LITERAL_PATTERN.search(line)
-        if m and m.group(1).upper() != "QUA":
+        if m and m.group(1).upper() not in NON_PROD_VENV_VALUES:
             violations.append(
                 Violation(
                     path, i, "no-prod-venv-in-file",
                     f"vEnv déclaré avec la valeur '{m.group(1)}' : le fichier doit toujours "
-                    "déclarer vEnv varchar := 'QUA', le déploiement prod remplace cette "
-                    "valeur en mémoire par 'PRD', jamais écrite sur disque.",
+                    "déclarer vEnv varchar := 'QUA' ou 'DEV', jamais 'PRD' ; le déploiement "
+                    "remplace cette valeur en mémoire par la cible réelle (QUA ou PRD) à "
+                    "chaque fois, quelle que soit la valeur committée.",
                 )
             )
     return violations
@@ -170,7 +179,7 @@ def check_hardcoded_db(sql_no_comments: str, path: str) -> list[Violation]:
     """Détecte un nom de base en dur : DEV/QUA/PRD utilisé tel quel comme
     identifiant (une seule base par environnement ; BRZ/SLV/GLD sont des
     schémas à l'intérieur, pas des bases séparées), sauf :
-      - sur la ligne de déclaration de vEnv elle-même (toujours 'QUA' dans
+      - sur la ligne de déclaration de vEnv elle-même ('QUA' ou 'DEV' dans
         un fichier versionné — voir check_venv_not_baseline — ce n'est pas
         un hardcode à corriger) ;
       - dans une chaîne de caractères '...' (texte libre, ex. un COMMENT),

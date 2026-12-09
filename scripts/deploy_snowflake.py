@@ -14,14 +14,18 @@ Modèle de promotion par branches (dev → qual → prod) :
     validation manuelle via l'Environment GitHub 'prod').
   - Ce script ne déploie donc jamais sur DEV lui-même (ALLOWED_ENVS ne
     contient que QUA et PRD).
-  - Un fichier committé contient toujours vEnv='QUA' et un warehouse
-    préfixé NP_ (lint no-prod-venv-in-file / no-prod-warehouse-in-file) :
-    pour TARGET_ENV=QUA, la valeur du fichier est déjà la bonne (le
-    remplacement est alors un no-op) ; pour TARGET_ENV=PRD, ce script
-    remplace vEnv en mémoire par 'PRD' et retire le préfixe NP_ du
-    warehouse. `DEV` reste accepté en entrée (test manuel local du
-    développeur avant de committer), même si un fichier committé ne
-    devrait jamais l'avoir.
+  - Un fichier committé contient toujours vEnv='QUA' ou vEnv='DEV' (jamais
+    'PRD') et un warehouse préfixé NP_ (lint no-prod-venv-in-file /
+    no-prod-warehouse-in-file) : le développeur committe la valeur sur
+    laquelle il a testé localement, peu importe laquelle des deux. Ce
+    script remplace vEnv en mémoire par la cible réelle (QUA ou PRD) **à
+    chaque déploiement**, quelle que soit la valeur de départ dans le
+    fichier — y compris quand elle vaut 'DEV', jamais une cible de
+    déploiement elle-même. Le remplacement n'est un no-op que dans le cas
+    particulier où la valeur du fichier est déjà strictement identique à
+    TARGET_ENV (ex. fichier committé en 'QUA', déploiement vers QUA). Même
+    logique pour le préfixe NP_ du warehouse : retiré en mémoire seulement
+    pour TARGET_ENV=PRD.
 
 Chaque fichier .sql est envoyé tel quel en UNE seule instruction : les scripts
 du client sont des blocs anonymes (DECLARE ... BEGIN ... END;) qui doivent

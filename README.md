@@ -183,23 +183,32 @@ Bloque la PR si un fichier `.sql` modifié contient :
 - pas d'en-tête de commentaire (Auteur / Date / Description)
 - un mot de passe ou une clé privée écrits en clair dans le script
 
-`DEV` reste accepté par le lint pour des tests manuels locaux (un script non
-encore commité, en cours de développement, peut temporairement porter cette
-valeur), mais un fichier **committé** doit toujours porter `'QUA'` — voir
+`DEV` et `QUA` sont tous deux acceptés par le lint dans un fichier
+**committé** : le développeur committe la valeur sur laquelle il a testé
+localement, peu importe laquelle des deux — seul `'PRD'` est bloqué — voir
 section 5 — et le déploiement ne cible jamais DEV lui-même.
+
+`vEnv` est la seule variable de session à déclarer dans le bloc `DECLARE`
+(pas de `vSchema`/`vTable`/`vTableComplet` séparés) : `USE DATABASE
+IDENTIFIER(:vEnv);` en début de bloc suffit à fixer la base, le schéma et
+l'objet restent écrits en dur (ex. `CREATE OR REPLACE DYNAMIC TABLE
+SILV.MA_TABLE`).
 
 ## 5. Fonctionnement du déploiement (`scripts/deploy_snowflake.py`)
 
-Les scripts contiennent toujours une ligne `vEnv varchar := 'QUA'` : c'est
-la seule valeur versionnée dans le dépôt (même convention que pour le
-warehouse ci-dessous — le fichier contient toujours la valeur non-prod), le
-lint bloque toute autre valeur commitée (`no-prod-venv-in-file`). **Le
-script de déploiement remplace cette valeur en mémoire**, uniquement pour
-la requête envoyée à Snowflake, en fonction du job qui l'exécute (`QUA`
-pour le job qual — la valeur du fichier est déjà la bonne, le remplacement
-est un no-op ; `PRD` pour le job prod — remplacement effectif par `'PRD'`)
-— **le fichier dans le dépôt, lui, ne change jamais** : il garde toujours
-`vEnv='QUA'`, quelle que soit la branche où on le regarde.
+Les scripts contiennent toujours une ligne `vEnv varchar := 'QUA'` ou
+`vEnv varchar := 'DEV'` : ce sont les deux seules valeurs versionnées dans
+le dépôt (même convention que pour le warehouse ci-dessous — le fichier
+contient toujours une valeur non-prod), le lint bloque `'PRD'`
+(`no-prod-venv-in-file`). **Le script de déploiement remplace cette valeur
+en mémoire**, uniquement pour la requête envoyée à Snowflake, **à chaque
+déploiement**, quelle que soit la valeur de départ dans le fichier (`QUA`
+pour le job qual, `PRD` pour le job prod) — y compris si le fichier
+committé porte `'DEV'`, qui n'est jamais une cible de déploiement
+elle-même. Le remplacement n'est un no-op que dans le cas particulier où
+la valeur du fichier est déjà strictement identique à la cible (ex.
+fichier en `'QUA'`, déploiement vers QUA) — **le fichier dans le dépôt,
+lui, ne change jamais**, quelle que soit la branche où on le regarde.
 
 **Même principe pour les warehouses, avec une convention différente.** Les
 tables dynamiques et les tasks référencent leur warehouse en dur
