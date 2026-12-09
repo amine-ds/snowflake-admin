@@ -231,6 +231,21 @@ Chaque fichier `.sql` modifié par la PR est envoyé à Snowflake en une seule
 requête (`cur.execute`), car les scripts sont des blocs anonymes
 `DECLARE ... BEGIN ... END;` qui doivent être exécutés d'un bloc.
 
+### Aperçu avant validation manuelle (`--dry-run`)
+
+Le job `preview` du workflow (voir `snowflake-git`) appelle
+`deploy_snowflake.py --dry-run` : même calcul d'ordre et mêmes
+substitutions vEnv/warehouse que pour un déploiement réel, même fichier de
+déploiement regroupé publié comme artefact de la PR, mais **sans aucun
+secret Snowflake requis et sans jamais contacter Snowflake**. Ce job n'a
+volontairement pas d'`environment:` (donc pas de gate), ce qui lui permet
+de tourner — et de publier son artefact — **avant** le job `deploy`, gate
+compris : pour PRD, l'approbateur voit ainsi le SQL exact qui sera envoyé
+avant de cliquer « Approve and deploy », au lieu de ne le découvrir
+qu'après coup (le fichier de déploiement réel n'est publié par le job
+`deploy` qu'une fois ce job terminé, puisque les steps d'un même job
+s'exécutent toujours séquentiellement).
+
 ### Gestion des dépendances entre scripts (`scripts/ordering.py`)
 
 Quand une PR modifie plusieurs fichiers `.sql` qui dépendent les uns des

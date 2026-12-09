@@ -46,7 +46,16 @@ de l'algorithme. Le lint affiche déjà cet ordre (et sa justification) dans
 le résumé de la PR avant toute validation manuelle ; ce script refait le
 même calcul pour l'utiliser réellement à l'exécution.
 
-Usage: python deploy_snowflake.py fichier1.sql fichier2.sql ...
+Mode aperçu (--dry-run) : calcule l'ordre de déploiement et applique les
+mêmes substitutions vEnv/warehouse que pour un déploiement réel, écrit le
+même fichier de déploiement regroupé (tous les fichiers marqués PLANIFIÉ),
+mais ne requiert aucun secret Snowflake et ne contacte jamais Snowflake.
+Sert à publier l'aperçu exact de ce qui sera envoyé AVANT que
+l'approbateur ne valide le déploiement PRD (voir le job `preview` du
+workflow, qui tourne sans Environment GitHub donc sans attendre de
+validation manuelle, contrairement au job `deploy`).
+
+Usage: python deploy_snowflake.py [--dry-run] fichier1.sql fichier2.sql ...
 """
 import os
 import re
@@ -247,27 +256,31 @@ def connect() -> snowflake.connector.SnowflakeConnection:
 
 
 def main(argv: list[str]) -> int:
+    dry_run = "--dry-run" in argv
+    argv = [a for a in argv if a != "--dry-run"]
+
     target_env = os.environ.get("TARGET_ENV", "")
     if target_env not in ALLOWED_ENVS:
         print(f"::error::TARGET_ENV invalide ou absent : '{target_env}' (attendu QUA ou PRD).")
         return 1
 
-    missing_secrets = [name for name in REQUIRED_SECRETS if not os.environ.get(name)]
-    if missing_secrets:
-        names = ", ".join(missing_secrets)
-        env_name = ENVIRONMENT_NAME[target_env]
-        log(f"❌ Secret(s) manquant(s) pour l'environnement {target_env} : {names}")
-        print(
-            f"::error title=Secrets manquants::L'Environment GitHub '{env_name}' n'a pas "
-            f"(encore) ces secrets configurés : {names}. Voir README.md section 3.1 "
-            "(Environment secrets)."
-        )
-        write_step_summary(
-            f"### Déploiement {target_env}\n\n"
-            f"❌ Secret(s) manquant(s) : {names}\n\n"
-            f"À configurer dans Settings > Environments > {env_name} > Environment secrets.\n"
-        )
-        return 1
+    if not dry_run:
+        missing_secrets = [name for name in REQUIRED_SECRETS if not os.environ.get(name)]
+        if missing_secrets:
+            names = ", ".join(missing_secrets)
+            env_name = ENVIRONMENT_NAME[target_env]
+            log(f"❌ Secret(s) manquant(s) pour l'environnement {target_env} : {names}")
+            print(
+                f"::error title=Secrets manquants::L'Environment GitHub '{env_name}' n'a pas "
+                f"(encore) ces secrets configurés : {names}. Voir README.md section 3.1 "
+                "(Environment secrets)."
+            )
+            write_step_summary(
+                f"### Déploiement {target_env}\n\n"
+                f"❌ Secret(s) manquant(s) : {names}\n\n"
+                f"À configurer dans Settings > Environments > {env_name} > Environment secrets.\n"
+            )
+            return 1
 
     files = [f for f in argv if f.strip()]
     if not files:
@@ -313,6 +326,15 @@ def main(argv: list[str]) -> int:
             return 1
 
     write_combined_deployment_file(target_env, files, result.reasons, sql_by_file, results)
+
+    if dry_run:
+        log(f"🔍 --dry-run : aperçu écrit, Snowflake non contacté ({len(files)} fichier(s)).")
+        write_step_summary(
+            f"### Aperçu du déploiement {target_env} (avant validation)\n\n"
+            f"🔍 {len(files)} fichier(s), aucune exécution réelle. Voir l'artefact joint pour "
+            "le SQL exact qui sera envoyé si ce déploiement est validé.\n"
+        )
+        return 0
 
     try:
         conn = connect()
